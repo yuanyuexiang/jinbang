@@ -72,11 +72,20 @@ def _labels(ctx: GenContext) -> dict[str, str]:
         "分包编号": p.pkg_no, "分包": p.pkg_no,
         "员工总人数": _s(k.staff_total), "统一社会信用代码": k.credit_code,
     }
-    return {key: v for key, v in raw.items() if v}
+    return {key: v for key, v in raw.items() if v or key in _COMPANY_LABELS}
+
+
+# 企业事实标签：值来自企业资料（页面可补），缺失时写【待补充】而不是留白；采购侧标签保持原样。
+_COMPANY_LABELS = frozenset((
+    "投标人名称", "应答人名称", "投标人", "应答人", "单位名称", "地址", "单位地址", "注册地址",
+    "电话", "联系电话", "联系人", "网址", "授权代表姓名", "授权代表职务",
+    "法定代表人（单位负责人）或授权代表", "员工总人数", "统一社会信用代码",
+))
 
 
 def _subs(ctx: GenContext) -> list:
-    return [(_ANY, lambda m: fill_blanks(m.group(0), ctx))] + M.label_subs(_labels(ctx))
+    return [(_ANY, lambda m: fill_blanks(m.group(0), ctx))] + M.label_subs(
+        _labels(ctx), missing=lambda label: todo(f"企业{label}"))
 
 
 # ---------- 扫描件 ----------
@@ -128,7 +137,10 @@ def _fill_basic_info(doc, ctx: GenContext) -> None:
         **{label: (f'不适用（{value.reason}）' if value.not_applicable and value.reason
                    else value.value) for label, value in k.registration.items()},
         "法定代表人（单位负责人）": k.legal_person, "法定代表人": k.legal_person, "技术负责人": k.legal_or_admin,
-    }, row_scoped={"法定代表人": {"姓名": k.legal_person}, "技术负责人": {"姓名": k.legal_or_admin}})
+    }, row_scoped={"法定代表人": {"姓名": k.legal_person}, "技术负责人": {"姓名": k.legal_or_admin}},
+        # 下列三项沿用表后"未核实字段"的集中标记，其余映射字段缺失时在格内写【待补充】。
+        missing=lambda label: None if label in ('企业资质等级', '助理工程师', '技术员')
+        else todo(f"企业基本情况表：{label}"))
     if any(getattr(k, field) is not None for field in ('staff_total', 'staff_technical', 'senior_engineers', 'engineers')):
         M.insert_paragraph_after(doc, t._tbl,
                                  '人员统计日期：' + (k.staff_as_of or todo('企业人员统计日期'))
@@ -438,8 +450,9 @@ def _fill_deviation(doc, results: list[TechParamResult]) -> None:
 
 def _fill_performances(doc, ctx: GenContext) -> None:
     k = ctx.profile
-    model = ctx.product.model if ctx.product else ""
-    recs = [{"model": model or x.material_category or None, "project": x.project, "buyer": x.buyer or todo("买方"),
+    # 产品型式是该历史合同的事实，只取业绩记录本身；本次投标产品型号不能代填。
+    recs = [{"model": x.product_model or x.material_category or todo(f"{x.project} 供货产品型式"),
+             "project": x.project, "buyer": x.buyer or todo("买方"),
              "amount": _wan(x.amount_wan) or todo("合同金额"), "done": x.commissioned_date or todo("投运时间"),
              "signed": x.signed_date or todo(f"历史业绩《{x.project}》签约日期"), "voltage": x.voltage_level or None,
              "contact": x.contact or todo(f"{x.project} 联系人及电话"),
@@ -507,17 +520,30 @@ def _fill_personnel(doc, ctx: GenContext) -> None:
     for x in k.personnel:
         title = x.title or todo(f"{x.name}职称")
         role, tier = assignment(x)
+        # 岗位只写本包已确认的安排；不能沿用格式表预填的岗位（那会把未安排的人写成"技术总负责人"）。
         recs.append({"name": x.name, "title": title if "name" in fields else f"{x.name}（{title}）",
                      "role": role or todo(f"{x.name} 本项目职务"),
-                     "tier": tier or todo(f"{x.name} 本项目岗位及层级"), "post": role,
+                     "tier": tier or todo(f"{x.name} 本项目岗位及层级"),
+                     "post": role or todo(f"{x.name} 本项目岗位"),
                      "major": x.major or None, "education": x.education or None,
                      "number": x.qualification_number or todo(f"{x.name} 资格证书编号"),
                      "grade": x.qualification_level or todo(f"{x.name} 资格证书级别"),
                      "cred": x.qualification_name or "、".join(x.credentials) or None,
                      "exp": todo(f"{x.name} 工作经历"),
-                     "contact": todo(f"{x.name} 联系方式"), "remark": ""})
+                     "contact": todo(f"{x.name} 联系方式"), "remark": "", "_role": M.norm(role or "")})
+    # 格式表按行预设岗位时：已确认该岗位的人排到对应行；无人安排的预设岗位明确标出，不静默删除。
+    prescribed = [r for r in M.column_texts(t, colmap, "post") if r] if t is not None else []
+    uncovered: list[str] = []
+    if prescribed:
+        order = {r: i for i, r in enumerate(prescribed)}
+        recs.sort(key=lambda rec: order.get(rec["_role"], len(order)))
+        covered = {rec["_role"] for rec in recs}
+        uncovered = [r for r in prescribed if r not in covered]
     if t is not None and (not recs or M.fill_by_header(t, recs, colmap)):
         last = t._tbl
+        if uncovered:
+            last = M.insert_paragraph_after(
+                doc, last, todo("格式表预设岗位尚未安排人员：" + "、".join(uncovered)))._p
     else:
         p = M.find_paragraph(doc, r"技术人员|项目经理|项目团队|主要人员")
         last = M.insert_heading_after(doc, p._p if p is not None else M.last_body_element(doc), "主要技术人员", level=2)._p

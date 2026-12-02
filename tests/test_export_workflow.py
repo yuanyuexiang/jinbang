@@ -490,3 +490,59 @@ def test_filename_sanitization_and_explicit_china_time(bid):
         assert '20261108-183000' in name
         assert all(c not in name for c in '/\\:*?')
         assert len(name.encode('utf-8')) < 255
+
+
+PLAN = "拟实施响应（供投标负责人确认）：我方拟在启动阶段组建方案编制小组。"
+
+
+def test_ai_plans_block_until_confirmed_then_stripped_from_formal_copy(bid):
+    bid["body"]["text"] = PLAN
+    name = generate(bid)
+    path = bid["folder"] / "out" / name
+    before = path.read_bytes()
+    assert review(bid).json()["blocked"] is False
+    flow = state(bid)
+    assert flow["plans"] == {"count": 2, "confirmed": None}
+    blocked = export(bid, name)
+    assert not blocked["ok"] and any("AI 拟实施响应" in x for x in blocked["blocked_by"])
+
+    c, url = bid["client"], bid["url"]
+    stale = c.post(url + "/plans/confirm", params={"profile": "测试企业", "generation_id": "old"})
+    assert stale.status_code == 409
+    r = c.post(url + "/plans/confirm",
+               params={"profile": "测试企业", "generation_id": flow["generation_id"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["count"] == 2 and r.json()["confirmed"]["actor"] == "admin"
+    assert not any("AI 拟实施响应" in x for x in state(bid)["blockers"])
+
+    result = export(bid, name)
+    assert result["ok"], result
+    assert any("已去除 1 处" in note for note in result["notes"])
+    formal = "\n".join(p.text for p in docx.Document(bid["folder"] / "out" / result["docx"]).paragraphs)
+    assert "我方拟在启动阶段组建方案编制小组" in formal and "供投标负责人确认" not in formal
+    assert path.read_bytes() == before  # 草稿原件不变
+    events = c.get(url + "/detail").json()["events"]
+    assert any(e["kind"] == "plans_confirmed" for e in events)
+
+    generate(bid)  # 新版本：确认随版本失效
+    assert state(bid)["plans"]["confirmed"] is None
+
+
+def test_strip_plans_handles_split_runs_tables_and_keeps_todos(tmp_path):
+    from jb_docgen.placeholders import count_plans, scan_markers, strip_plans
+
+    d = docx.Document()
+    p = d.add_paragraph()
+    for part in ("拟实施", "响应（供投标负责人", "确认）：", "按周巡检。"):
+        p.add_run(part)
+    d.add_table(rows=1, cols=1).cell(0, 0).text = PLAN + "【待补充：李四 资格证书编号】"
+    d.add_paragraph("正文提到拟实施响应一词，不是前缀。")
+    path = tmp_path / "plans.docx"
+    d.save(path)
+    assert scan_markers(str(path)) == (["李四 资格证书编号"], 2)
+    assert strip_plans(str(path)) == 2 and count_plans(str(path)) == 0
+    out = docx.Document(path)
+    assert out.paragraphs[0].text == "按周巡检。" and len(out.paragraphs[0].runs) == 4
+    assert out.tables[0].cell(0, 0).text == "我方拟在启动阶段组建方案编制小组。【待补充：李四 资格证书编号】"
+    assert out.paragraphs[1].text == "正文提到拟实施响应一词，不是前缀。"
+    assert strip_plans(str(path)) == 0

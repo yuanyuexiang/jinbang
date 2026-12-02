@@ -267,14 +267,22 @@ def fill_all(doc, subs: list[Sub]) -> int:
     return sum(1 for p in iter_paragraphs(doc) if fill_paragraph(p, subs))
 
 
-def label_subs(labels: dict[str, str]) -> list[Sub]:
+def label_subs(labels: dict[str, str],
+               missing: Optional[Callable[[str], Optional[str]]] = None) -> list[Sub]:
     """"标签：" 后为空（紧跟另一个"标签："或行尾）时补值；标签内允许排版空格（"包    号："）。
 
     所有标签合成一个正则单遍匹配——逐个替换会让已填的值挡住下一个标签的前置判断
     （"项目名称：X项目编号："）。"投标人：（盖章）" 这类已有内容的不动；"联系人及电话："不会被"电话"误中
     （标签前不能是汉字/字母/数字）。
+    missing：值为空的标签的替代文字（通常是【待补充】）；不给或返回空则该标签保持原样。
     """
-    items = {norm(k): v for k, v in labels.items() if v}
+    items: dict[str, str] = {}
+    for label, value in sorted(labels.items(), key=lambda kv: not kv[1]):  # 有值的先占位
+        key = norm(label)
+        if key not in items:
+            value = value or (missing(label) if missing else None)
+            if value:
+                items[key] = value
     if not items:
         return []
     alts = "|".join(r"\s*".join(re.escape(ch) for ch in k) for k in sorted(items, key=len, reverse=True))
@@ -377,8 +385,12 @@ def set_cell_text(cell: _Cell, text: str, *, compact: bool = False) -> bool:
     return True
 
 
-def set_kv_cells(table: Table, mapping: dict[str, str], row_scoped: Optional[dict[str, dict[str, str]]] = None) -> int:
-    """"标签格 | 值格" 式表格（基本情况表）：标签命中则填右侧空格。row_scoped={行首关键词: {标签: 值}} 处理同名标签。"""
+def set_kv_cells(table: Table, mapping: dict[str, str], row_scoped: Optional[dict[str, dict[str, str]]] = None,
+                 missing: Optional[Callable[[str], Optional[str]]] = None) -> int:
+    """"标签格 | 值格" 式表格（基本情况表）：标签命中则填右侧空格。row_scoped={行首关键词: {标签: 值}} 处理同名标签。
+
+    missing：标签在 mapping 中但值为空时的替代文字（通常是【待补充】），避免事实缺失时静默留白。
+    """
     filled = 0
     for row in table.rows:
         cells = cells_by_grid(row)
@@ -392,6 +404,8 @@ def set_kv_cells(table: Table, mapping: dict[str, str], row_scoped: Optional[dic
         for col, cell in cells.items():
             key = norm(cell.text).rstrip("：:")
             val = scoped.get(key) or mapping.get(key)
+            if not val and missing and (key in scoped or key in mapping):
+                val = missing(key)
             target = cells.get(col + cell._tc.grid_span)
             if val and target is not None and cell_has_slot(target):
                 filled += set_cell_text(target, val)
@@ -425,11 +439,16 @@ def data_rows(table: Table) -> list[int]:
 
 
 def fill_rows(table: Table, records: list[list[Optional[str]]]) -> int:
-    """把 records 填进数据区：不够则克隆模板行追加，多余模板行删除（至少留一行）。None 表示保留模板格内容。"""
+    """把 records 填进数据区：不够则克隆模板行追加，多余模板行删除（至少留一行）。
+
+    None 表示保留模板格内容——仅对模板原有行成立；克隆行复制的是第 1 行的预填内容（如"技术总负责人"），
+    不属于克隆行，None 时清空，避免把第 1 行的预设岗位等复制给后面的人。
+    """
     idx = data_rows(table)
     if not idx:
         return 0
     trs = [table.rows[i]._tr for i in idx]
+    original = len(trs)
     template = copy.deepcopy(trs[0])
     n = max(len(records), 1)
     while len(trs) < n:
@@ -439,7 +458,7 @@ def fill_rows(table: Table, records: list[list[Optional[str]]]) -> int:
     while len(trs) > n:
         tr = trs.pop()
         tr.getparent().remove(tr)
-    for tr, rec in zip(trs, records):
+    for i, (tr, rec) in enumerate(zip(trs, records)):
         for height in tr.xpath('./w:trPr/w:trHeight'):
             if height.get(qn("w:hRule")) == "exact":
                 height.set(qn("w:hRule"), "atLeast")
@@ -447,7 +466,42 @@ def fill_rows(table: Table, records: list[list[Optional[str]]]) -> int:
         for c, v in zip(cells, rec):
             if v is not None:
                 set_cell_text(c, v)
+            elif i >= original and c.text.strip():
+                set_cell_text(c, "")
     return len(records)
+
+
+def blank_form_tables(doc) -> list[str]:
+    """整张未填写的格式表：至少 3 列，表头之后每一行除首列（序号/行标签）外全空。返回表头摘要。
+
+    系统没有数据来源的格式表（如服务团队表、工期表）不会被【待补充】覆盖，由审查以"需人工"提示，
+    提醒导出后在 WPS 中填写，避免空表随正式文件提交。
+    """
+    found = []
+    for table in doc.tables:
+        rows = table.rows
+        if len(rows) < 2:
+            continue
+        header = [norm(c.text) for c in distinct_cells(rows[0])]
+        if len(cells_by_grid(rows[0])) < 3 or not any(header):
+            continue
+        body = [[norm(c.text) for c in cells_by_grid(row).values()] for row in rows[1:]]
+        if all(len(texts) >= 3 and not any(texts[1:]) for texts in body):
+            found.append("｜".join(dict.fromkeys(h for h in header if h))[:60])
+    return found
+
+
+def column_texts(table: Table, colmap: list[tuple[str, str]], field: str) -> list[str]:
+    """数据区（模板行）中映射到 field 的列的预填文字，按行序；用于读取格式预设的岗位等。"""
+    idx, grid_field = _header_map(table, colmap)
+    col = next((c for c, f in grid_field.items() if f == field), None)
+    if not idx or col is None:
+        return []
+    texts = []
+    for i in idx:
+        cell = cells_by_grid(table.rows[i]).get(col)
+        texts.append(norm(cell.text) if cell is not None else "")
+    return texts
 
 
 def _header_map(table: Table, colmap: list[tuple[str, str]]) -> tuple[list[int], dict[int, str]]:

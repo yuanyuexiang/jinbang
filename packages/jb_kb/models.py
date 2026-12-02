@@ -99,6 +99,7 @@ class Performance(SourcedRecord):
     staffing: str = ""  # 高峰/平均，保留证明材料原文口径
     contact: str = ""
     material_category: str = ""                # 物料类别
+    product_model: str = ""                    # 该合同实际供货的产品型号/型式（不可用本次投标产品代替）
     voltage_level: str = ""
     evidence: list[str] = Field(default_factory=list)     # 合同/发票/中标通知书…
     status: str = "approved"

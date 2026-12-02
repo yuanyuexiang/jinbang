@@ -112,7 +112,7 @@ export interface Certificate extends KbItem { validity_kind?: 'dated' | 'permane
 export interface Person extends KbItem { name: string; title: string; major: string; education: string; social_insurance_unit: string; social_insurance_months?: string[]; available: boolean | null; credentials: string[] }
 export interface Performance extends KbItem {
   project: string; buyer: string; buyer_type: string; buyer_is_end_user: boolean | null; in_sgcc: boolean | null
-  amount_wan: number | null; signed_date: string; commissioned_date: string; material_category: string; voltage_level: string; evidence: string[]
+  amount_wan: number | null; signed_date: string; commissioned_date: string; material_category: string; product_model?: string; voltage_level: string; evidence: string[]
 }
 export interface FinancialYear extends KbItem { year: string; revenue_wan: number | null; net_profit_wan: number | null; asset_wan: number | null; liability_ratio: string }
 export interface Product extends KbItem { model: string; name: string; category: string; params: Record<string, string>; features: string[]; test_reports: string[]; spec_ids: string[] }
@@ -170,6 +170,8 @@ export interface FactSuggestions {
 
 export interface Finding { rule_id: string; level: string; title: string; message: string; location: string; source: string }
 export interface ReviewResult { generation_id: string; blocked: boolean; counts: Record<string, number>; findings: Finding[]; markdown: string }
+/** AI 拟实施响应：条数与投标负责人确认记录（绑定生成版本，重新生成后失效） */
+export interface PlanState { count: number; confirmed: { actor: string; at: string; count: number } | null }
 export interface WorkflowState {
   stale?: boolean
   preflight?: { category: string; message: string; action: string; blocking: boolean }[]
@@ -179,6 +181,7 @@ export interface WorkflowState {
   generation: GenResult | null
   review: ReviewResult | null
   blockers: string[]
+  plans?: PlanState | null
   exports: { docx: string; pdf: string | null }[]
 }
 
@@ -317,6 +320,8 @@ export const api = {
     req<ReviewResult>(`/api/projects/${id}/review?profile=${encodeURIComponent(profile)}&pkg_index=${pkgIndex}`, { method: 'POST' }),
   workflow: (id: string, profile: string, pkgIndex: number) =>
     req<WorkflowState>(`/api/projects/${id}/workflow?profile=${encodeURIComponent(profile)}&pkg_index=${pkgIndex}`),
+  confirmPlans: (id: string, profile: string, pkgIndex: number, generationId: string) =>
+    req<PlanState>(`/api/projects/${id}/plans/confirm?profile=${encodeURIComponent(profile)}&pkg_index=${pkgIndex}&generation_id=${encodeURIComponent(generationId)}`, { method: 'POST' }),
   score: (id: string, profile: string, pkgIndex: number, llm: boolean, taskId?: string) =>
     req<{ report: ScoreReport; heatmap: { element: string; loss: number; predicted: number; max: number; missing: string[] }[]; markdown: string }>(
       `/api/projects/${id}/score?profile=${encodeURIComponent(profile)}&pkg_index=${pkgIndex}&llm=${llm}${taskId ? `&task_id=${taskId}` : ''}`, { method: 'POST' }),

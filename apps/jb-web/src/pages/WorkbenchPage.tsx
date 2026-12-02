@@ -118,6 +118,23 @@ export default function WorkbenchPage() {
     try { setMatrix((await api.submissionMatrix(id, pkgIndex)).rows) }
     catch (e) { message.error(errorMessage(e)) }
   }
+  const confirmPlans = () => {
+    const plans = flow?.plans
+    if (!profile || !flow?.generation_id || !plans?.count) return
+    const generationId = flow.generation_id
+    Modal.confirm({
+      title: `确认 ${plans.count} 条 AI 拟实施响应`,
+      okText: '已逐条审阅，确认', cancelText: '暂不确认',
+      content: <>
+        <p>技术文件中以“拟实施响应（供投标负责人确认）”开头的段落由 AI 起草，属于对外承诺。</p>
+        <p>请先下载草稿逐条审阅方法、交付物与承诺是否可行。确认后系统记录确认人和时间，正式导出时去除该前缀；重新生成后需重新确认。</p>
+      </>,
+      onOk: async () => {
+        try { await api.confirmPlans(id, profile, pkgIndex, generationId); await refreshFlow(); message.success('已确认，正式导出时将去除前缀') }
+        catch (e) { message.error(errorMessage(e)) }
+      },
+    })
+  }
   const doExport = async (fn: string) => {
     setBusy(true)
     try {
@@ -197,6 +214,10 @@ export default function WorkbenchPage() {
           {flow?.stale ? <Alert type="warning" message="资料已变化，请先更新标书" action={<Button onClick={goToGeneration}>更新标书</Button>} />
             : !review ? <Typography.Text type="secondary">检查当前文件的缺项和投标风险，通过后可导出正式文件。</Typography.Text>
             : <Alert showIcon type={flow?.blockers.length ? 'warning' : 'success'} message={flow?.blockers.length ? '仍有问题需要处理' : '检查已完成，可以导出正式文件'} description={flow?.blockers.length ? <ul>{flow.blockers.map(reason => <li key={reason}>{reason}</li>)}</ul> : undefined} />}
+          {!flow?.stale && !!flow?.plans?.count && (flow.plans.confirmed
+            ? <Alert style={{ marginTop: 12 }} type="info" showIcon message={`${flow.plans.count} 条 AI 拟实施响应已由 ${flow.plans.confirmed.actor || '未知用户'} 于 ${fmtUtc(flow.plans.confirmed.at)} 确认`} description="正式导出时去除“拟实施响应（供投标负责人确认）”前缀；草稿保持原样。" />
+            : <Alert style={{ marginTop: 12 }} type="warning" showIcon message={`技术文件含 ${flow.plans.count} 条 AI 拟实施响应，需投标负责人确认后才能正式导出`}
+              action={<Button size="small" disabled={running} onClick={confirmPlans}>审阅后确认</Button>} />)}
           {gen.generation_mode === 'incomplete_draft' && <Typography.Paragraph type="secondary">本版本为待完善草稿，补齐资料后请更新。</Typography.Paragraph>}
         </Card>
       </>}

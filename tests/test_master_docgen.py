@@ -107,7 +107,7 @@ def _profile():
                       Certificate(name="营业执照", cert_type="证照")],
         personnel=[Person(name="王五", title="高级工程师", major="通信", credentials=["身份证", "职称证书"])],
         performances=[Performance(project="项目A", buyer="国网某公司", amount_wan=120, signed_date="2025-01-01",
-                                  commissioned_date="2025-06-01", evidence=["合同", "发票"])],
+                                  commissioned_date="2025-06-01", evidence=["合同", "发票"], product_model="NM-2000")],
         financials=[FinancialYear(year="2024", revenue_wan=5000, net_profit_wan=300, asset_wan=8000, liability_ratio="40%"),
                     FinancialYear(year="2023", revenue_wan=4000, net_profit_wan=200, asset_wan=7000, liability_ratio="42%")],
         products=[Product(model="T-1", name="综合网管", category="综合网管",
@@ -179,8 +179,12 @@ def test_generate_from_master(tmp_path):
     assert len(params) == 2 and "技术规范书 9999-500000001-00002" in text
     assert "1 | 授权 |  | ★配置网络设备授权不小于256个 | 512个" in text and "… | " not in text
     # 业绩 / 人员 / 认证按表头映射
-    assert "1 | T-1 | 项目A | 120万元 | 2025-06-01" in text and "项目A 的合同扫描件" in text
-    assert "1 | 技术总负责人 | 王五（高级工程师） |" in text
+    # 业绩"产品型式"取该合同自身记录，不能用本次投标产品型号 T-1 代填
+    assert "1 | NM-2000 | 项目A | 120万元 | 2025-06-01" in text and "项目A 的合同扫描件" in text
+    assert "T-1 | 项目A" not in text
+    # 未确认岗位的人不能沿用格式表预设的"技术总负责人"；无人安排的预设岗位明确标出
+    assert "1 | 【待补充：王五 本项目岗位】 | 王五（高级工程师） |" in text
+    assert "【待补充：格式表预设岗位尚未安排人员：技术总负责人、生产进度负责人】" in text
     assert "质量管理体系认证证书 | 认证中心 | Q-001 |  | 2027-01-01" in text
     assert "售后服务保障及承诺（话术库暂无审核通过的段落）" in text
     assert res.export_blocked
@@ -293,3 +297,77 @@ def test_service_personal_resumes_cloned_and_filled_without_inventing_history():
     assert '待补充' in a.rows[2].cells[3].text
     assert '待补充' in a.rows[2].cells[5].text
     assert doc.paragraphs[-1].text == '简历表后的原始说明'
+
+
+def _personnel_rows(path):
+    d = docx.Document(path)
+    table = next(t for t in d.tables if t.rows[0].cells[1].text == "岗位")
+    return [" | ".join(c.text for c in r.cells) for r in table.rows[1:]], d
+
+
+def test_performance_model_missing_is_marked_not_borrowed(tmp_path):
+    master = _master(str(tmp_path / "m.docx"))
+    trm, pkg = _trm_pkg()
+    profile = _profile()
+    profile.performances[0].product_model = ""
+    res = generate(trm, pkg, profile, str(tmp_path / "out"), master_docx=master)
+    text, _ = _text(res.technical_path)
+    assert "1 | 【待补充：项目A 供货产品型式】 | 项目A |" in text and "T-1 | 项目A" not in text
+    profile.performances[0].material_category = "综合网管"
+    res = generate(trm, pkg, profile, str(tmp_path / "out2"), master_docx=master)
+    assert "1 | 综合网管 | 项目A |" in _text(res.technical_path)[0]
+
+
+def test_prescribed_roles_follow_confirmed_team_only(tmp_path):
+    master = _master(str(tmp_path / "m.docx"))
+    trm, pkg = _trm_pkg()
+    profile = _profile()
+    profile.personnel = [Person(id="p1", name="王五", title="高级工程师"),
+                         Person(id="p2", name="赵六", title="工程师"),
+                         Person(id="p3", name="钱七", title="工程师"),
+                         Person(id="p4", name="孙八", title="助理工程师")]
+    profile.bid_context = {"team": {"members": [{"person_id": "p2", "role": "技术总负责人", "available": True}],
+                                    "arrival_commitment": False}}
+    res = generate(trm, pkg, profile, str(tmp_path / "out"), master_docx=master)
+    rows, d = _personnel_rows(res.technical_path)
+    # 已确认的技术总负责人排在预设行；其余人只写待补充，克隆行不复制第 1 行的预设岗位
+    assert rows[0].startswith("1 | 技术总负责人 | 赵六（工程师）")
+    assert rows[1].startswith("2 | 【待补充：王五 本项目岗位】 | 王五")
+    assert rows[3].startswith("4 | 【待补充：孙八 本项目岗位】 | 孙八")
+    assert sum("技术总负责人" in row for row in rows) == 1
+    text = "\n".join(p.text for p in d.paragraphs)
+    assert "【待补充：格式表预设岗位尚未安排人员：生产进度负责人】" in text
+
+
+def test_missing_company_facts_are_marked_not_left_blank(tmp_path):
+    master = _master(str(tmp_path / "m.docx"))
+    trm, pkg = _trm_pkg()
+    profile = _profile()
+    profile.address, profile.credit_code = "", ""
+    res = generate(trm, pkg, profile, str(tmp_path / "out"), master_docx=master)
+    text, _ = _text(res.commercial_path)
+    # "标签：" 行与基本情况表：企业资料缺失写【待补充】，补资料后重新生成即可清零
+    assert "地址：【待补充：企业地址】" in text and "投标人名称：测试企业" in text
+    assert "注册地址 | 【待补充：企业基本情况表：注册地址】" in text
+    assert "统一社会信用代码 | 【待补充：企业基本情况表：统一社会信用代码】" in text
+    assert res.docx_todos[os.path.basename(res.commercial_path)]
+
+
+def test_blank_form_tables_flags_unfilled_forms_only():
+    from jb_rules import Context, review
+
+    d = docx.Document()
+    _table(d, [["姓名", "单位", "性别", "职称或职务", "承担的主要工作"],          # 服务团队表：行标签 + 全空
+               ["负责人", "", "", "", ""], ["主要技术服务人员", "", "", "", ""]])
+    _table(d, [["序号", "项目名称", "规定工期（天）", "响应工期（天）"],           # 工期表：只有序号
+               ["1", "", "", ""], ["…", "", "", ""]])
+    _table(d, [["序号", "项目名称", "金额"], ["1", "项目A", ""]])              # 已填写一部分
+    _table(d, [["投标人：（盖章）", ""], ["日期：", ""]])                       # 两列签章表
+    found = M.blank_form_tables(d)
+    assert found == ["姓名｜单位｜性别｜职称或职务｜承担的主要工作", "序号｜项目名称｜规定工期（天）｜响应工期（天）"]
+
+    trm, pkg = _trm_pkg()
+    rep = review(Context(trm=trm, pkg=pkg, profile=_profile(), blank_tables={"技术文件.docx": found}))
+    hit = [f for f in rep.findings if f.rule_id == "DOC-05"]
+    assert len(hit) == 1 and hit[0].level == "需人工" and "2 张表未填写" in hit[0].message
+    assert not any(f.rule_id == "DOC-05" and f.level == "否决" for f in rep.findings)

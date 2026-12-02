@@ -424,6 +424,18 @@ def review_docs(project_id: str, profile: str, pkg_index: int = 0):
             raise HTTPException(409, str(exc)) from exc
 
 
+@app.post("/api/projects/{project_id}/plans/confirm")
+def confirm_plans(project_id: str, profile: str, generation_id: str, pkg_index: int = 0):
+    """投标负责人确认最新版本的 AI 拟实施响应；正式导出时才去除前缀。"""
+    with session() as s:
+        p = _get_project(s, project_id)
+        try:
+            return workflow.confirm_plans(s, p, pkg_index, profile, generation_id,
+                                          os.path.join(UPLOAD_DIR, project_id, "out"))
+        except workflow.WorkflowError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+
 @app.get("/api/projects/{project_id}/workflow")
 def workflow_state(project_id: str, profile: str = "", pkg_index: int = 0):
     with session() as s:

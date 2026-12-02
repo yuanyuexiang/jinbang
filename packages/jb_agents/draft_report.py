@@ -55,6 +55,10 @@ def confirmation_items(draft: Draft | None,
             if section.by_llm:
                 add('拟实施方案待确认', section.title, 'AI 已起草本节，需确认实施可行性与对外承诺',
                     '由投标负责人审阅生成稿；变更基础资料后重新生成并复查')
+        plans = sum(len(responses) for responses in draft.response_plans.values())
+        if plans:
+            add('拟实施方案待确认', '技术文件', f'AI 已起草规范书逐条拟实施响应 {plans} 条',
+                '由投标负责人逐条审阅技术文件，再在“文件检查”中确认；正式导出时去除“拟实施响应（供投标负责人确认）”前缀')
     for filename, entries in todos.items():
         for message in entries:
             if any(word in message for word in ('数值需核实来源', '引用来源需核实', 'AI角色')):
