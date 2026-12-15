@@ -75,6 +75,7 @@ export const KIND_SPECS: KindSpec[] = [
       { key: 'signed_date', label: '签约日期', type: 'date', width: 110 },
       { key: 'commissioned_date', label: '投运日期', type: 'date' },
       { key: 'material_category', label: '物料类别' },
+      { key: 'product_model', label: '供货产品型号' },
       { key: 'voltage_level', label: '电压等级' },
       { key: 'evidence', label: '证据', type: 'tags', options: ['合同', '发票', '中标通知书', '验收报告', '用户证明'], width: 130 },
       STATUS, SOURCE,

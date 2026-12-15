@@ -585,3 +585,82 @@ def test_workflow_decision_ignores_chinese_message_text(bid):
     flow["issues"] = [{"code": "inputs_changed", "message": "new translation"}]
     flow["can_review"] = False
     assert WorkflowState.model_validate(flow).next_action == "regenerate"
+
+
+PLAN = "拟实施响应（供投标负责人确认）：我方拟在启动阶段组建方案编制小组。"
+
+
+def test_ai_plans_block_until_confirmed_then_stripped_from_formal_copy(bid):
+    bid["body"]["text"] = PLAN
+    name = generate(bid)
+    path = bid["folder"] / "out" / name
+    before = path.read_bytes()
+    assert review(bid).json()["blocked"] is False
+    flow = state(bid)
+    assert flow["plans"] == {"count": 2, "confirmed": None}
+    assert flow["next_action"] == "confirm_plans"
+    assert flow["can_review"] and not flow["can_export"] and not flow["stale"]
+    assert [issue["code"] for issue in flow["issues"]] == ["plans_unconfirmed"]
+    blocked = export(bid, name)
+    assert blocked["blocked_by"] == flow["blockers"]
+    assert not blocked["ok"] and any("AI 拟实施响应" in x for x in blocked["blocked_by"])
+
+    c, url = bid["client"], bid["url"]
+    stale = c.post(url + "/plans/confirm", params={"profile": "测试企业", "generation_id": "old"})
+    assert stale.status_code == 409
+    r = c.post(url + "/plans/confirm",
+               params={"profile": "测试企业", "generation_id": flow["generation_id"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["count"] == 2 and r.json()["confirmed"]["actor"] == "admin"
+    confirmed = state(bid)
+    assert confirmed["plans"] == r.json()
+    assert confirmed["next_action"] == "export" and confirmed["can_export"]
+    assert not any("AI 拟实施响应" in x for x in state(bid)["blockers"])
+
+    result = export(bid, name)
+    assert result["ok"], result
+    assert any("已去除 1 处" in note for note in result["notes"])
+    formal = "\n".join(p.text for p in docx.Document(bid["folder"] / "out" / result["docx"]).paragraphs)
+    assert "我方拟在启动阶段组建方案编制小组" in formal and "供投标负责人确认" not in formal
+    assert path.read_bytes() == before  # 草稿原件不变
+    events = c.get(url + "/detail").json()["events"]
+    assert any(e["kind"] == "plans_confirmed" for e in events)
+
+    generate(bid)  # 新版本：确认随版本失效
+    assert state(bid)["plans"]["confirmed"] is None
+    assert not state(bid)["can_export"] and state(bid)["next_action"] == "review"
+
+
+def test_plan_confirmation_rejects_wrong_scope_and_changed_inputs(bid):
+    bid["body"]["text"] = PLAN
+    generate(bid)
+    c, url = bid["client"], bid["url"]
+    target = url + "/plans/confirm"
+    params = {"profile": "测试企业", "generation_id": state(bid)["generation_id"]}
+    for other in ({"profile": ""}, {"profile": "另一企业"}, {"pkg_index": 1}):
+        assert c.post(target, params={**params, **other}).status_code == 409
+    assert c.patch(url, json={"deadline": "2030-03-01 09:00"}).status_code == 200
+    assert c.post(target, params=params).status_code == 409
+    flow = state(bid)
+    assert flow["plans"]["confirmed"] is None
+    assert flow["next_action"] == "regenerate" and not flow["can_export"]
+
+
+def test_strip_plans_handles_split_runs_tables_and_keeps_todos(tmp_path):
+    from jb_docgen.placeholders import count_plans, scan_markers, strip_plans
+
+    d = docx.Document()
+    p = d.add_paragraph()
+    for part in ("拟实施", "响应（供投标负责人", "确认）：", "按周巡检。"):
+        p.add_run(part)
+    d.add_table(rows=1, cols=1).cell(0, 0).text = PLAN + "【待补充：李四 资格证书编号】"
+    d.add_paragraph("正文提到拟实施响应一词，不是前缀。")
+    path = tmp_path / "plans.docx"
+    d.save(path)
+    assert scan_markers(str(path)) == (["李四 资格证书编号"], 2)
+    assert strip_plans(str(path)) == 2 and count_plans(str(path)) == 0
+    out = docx.Document(path)
+    assert out.paragraphs[0].text == "按周巡检。" and len(out.paragraphs[0].runs) == 4
+    assert out.tables[0].cell(0, 0).text == "我方拟在启动阶段组建方案编制小组。【待补充：李四 资格证书编号】"
+    assert out.paragraphs[1].text == "正文提到拟实施响应一词，不是前缀。"
+    assert strip_plans(str(path)) == 0

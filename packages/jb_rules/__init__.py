@@ -35,6 +35,7 @@ class Context:
     price_issues: list = field(default_factory=list)         # price.Issue
     doc_texts: dict = field(default_factory=dict)            # 文件名 → 全文（雷同/名称检查）
     other_pkg_texts: dict = field(default_factory=dict)      # 同批次其他包技术文件全文（多包雷同）
+    blank_tables: dict = field(default_factory=dict)         # 文件名 → 整张未填写的格式表（表头摘要）
     open_date: Optional[str] = None                          # YYYY-MM-DD
     params: dict = field(default_factory=dict)               # 当前规则的参数（review() 按 RuleSetting 注入）
 
@@ -112,6 +113,17 @@ def r_todos(ctx: Context) -> list[Finding]:
         if todos:
             out.append(_f("DOC-01", "否决", "文件存在【待补充】标记（导出阻断）",
                           f"{len(todos)} 处，如：{todos[0]}", fn, "形式评审-格式内容"))
+    return out
+
+
+def r_blank_tables(ctx: Context) -> list[Finding]:
+    """整张未填写的格式表 → 需人工：系统没有数据来源，正式导出后须在 WPS 中填写，不能空表提交。"""
+    out = []
+    for fn, tables in ctx.blank_tables.items():
+        if tables:
+            names = "；".join(f"《{t}》" for t in tables[:5]) + ("等" if len(tables) > 5 else "")
+            out.append(_f("DOC-05", "需人工", "格式表格未填写",
+                          f"{len(tables)} 张表未填写，导出后须在 WPS 中人工填写：{names}", fn, "形式评审-格式内容"))
     return out
 
 
@@ -275,6 +287,7 @@ RULES: list[Rule] = [
     ("SG-17", "需人工", "非结构化规范附件响应", "案例11(3)", r_unstructured_spec),
     ("DOC-01", "否决", "待补充标记", "形式评审", r_todos),
     ("DOC-02~04", "否决/扣分", "名称与编号一致性", "形式评审", r_name_consistency),
+    ("DOC-05", "需人工", "格式表格未填写", "形式评审", r_blank_tables),
     ("SG-13", "否决", "证书有效期", "案例9", r_cert_validity),
     ("Q-02", "否决/需人工", "本包选材资格", "本包资格要求", r_selected_qualification),
     ("SG-05/06", "否决/扣分", "业绩认定", "案例2", r_performance_evidence),

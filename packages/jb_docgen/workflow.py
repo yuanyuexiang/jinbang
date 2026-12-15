@@ -11,7 +11,7 @@ import os
 import shutil
 import tempfile
 import uuid
-from datetime import date
+from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
@@ -30,7 +30,7 @@ from sqlalchemy import select
 
 from . import pick_product
 from .export import export
-from .placeholders import scan_docx
+from .placeholders import PLAN_PREFIX, count_plans, scan_docx, scan_markers, strip_plans
 from .techparams import fill_spec
 from .workflow_status import WorkflowIssue, WorkflowState
 
@@ -174,6 +174,34 @@ def save_artifact(p: Project, a: dict) -> None:
     pm.set_result(p, "artifacts", {**artifacts(p), a["id"]: a})
 
 
+@lru_cache(maxsize=64)
+def _markers(path: str, mtime_ns: int, size: int) -> tuple[int, int]:
+    todos, plans = scan_markers(path)
+    return len(todos), plans
+
+
+def markers(path: Path) -> tuple[int, int]:
+    """（待补充数, 拟实施响应前缀数）；生成件不可变，按 mtime/大小缓存，工作台轮询不重复解析。"""
+    stat = path.stat()
+    return _markers(str(path), stat.st_mtime_ns, stat.st_size)
+
+
+def plan_state(a: dict, out_dir: str) -> dict:
+    """本版本 AI 拟实施响应条数及确认记录；文件指纹或条数变化时确认失效。"""
+    count = 0
+    for name in a["files"]:
+        path = Path(out_dir) / name
+        if path.is_file():
+            try:
+                count += markers(path)[1]
+            except Exception:
+                pass  # 文件不可读由 blockers 单独报告
+    confirmed = a.get("plan_confirmation")
+    if not confirmed or confirmed.get("files") != a["files"] or confirmed.get("count") != count:
+        confirmed = None
+    return {"count": count, "confirmed": confirmed}
+
+
 def settings(s) -> dict:
     return {k: RuleSetting(rule_id=k, enabled=v["enabled"], level_override=v["level_override"],
                            params=v["params"], note=v["note"])
@@ -257,7 +285,7 @@ def _export_issues(s, p: Project, a: dict, out_dir: str) -> list[WorkflowIssue]:
         path = Path(out_dir) / name
         if path.is_file():
             try:
-                count = len(scan_docx(str(path)))
+                count = markers(path)[0]
                 if count:
                     issues.append(WorkflowIssue(code="placeholders",
                         message=f"{name} 仍有 {count} 处【待补充】，请核对缺项或起草状态后重新生成"))
@@ -267,17 +295,52 @@ def _export_issues(s, p: Project, a: dict, out_dir: str) -> list[WorkflowIssue]:
 
 
 def _check_version(s, p: Project, a: dict, out_dir: str, profile: str,
-                   active: Optional[str]) -> tuple[bool, list[WorkflowIssue]]:
+                   active: Optional[str]) -> tuple[bool, list[WorkflowIssue], dict]:
     source = _source_issues(s, p, a, out_dir, profile, active)
     issues = source + _export_issues(s, p, a, out_dir)
     can_review = not source and not any(item.code == "file_unreadable" for item in issues)
-    return can_review, issues
+    # 拟实施响应须经负责人确认。允许先检查文件，禁止在确认前正式导出。
+    plans = plan_state(a, out_dir)
+    if plans["count"] and not plans["confirmed"]:
+        issues.append(WorkflowIssue(
+            code="plans_unconfirmed",
+            message=(f"文件含 {plans['count']} 条 AI 拟实施响应，需投标负责人逐条审阅后在“文件检查”中确认。"
+                     f"确认后正式导出时去除“{PLAN_PREFIX}”前缀"),
+        ))
+    return can_review, issues, plans
 
 
 def blockers(s, p: Project, a: dict, out_dir: str, profile: str = "") -> list[str]:
     active = pm.active_task_id(s, p.id, pm.DOCUMENT_TASKS)
-    _, issues = _check_version(s, p, a, out_dir, profile, active)
+    _, issues, _ = _check_version(s, p, a, out_dir, profile, active)
     return [item.message for item in issues]
+
+
+def confirm_plans(s, p: Project, pkg_index: int, profile: str, generation_id: str,
+                  out_dir: str) -> dict:
+    """投标负责人确认本版本全部 AI 拟实施响应；绑定生成版本与文件指纹，重新生成后自动失效。"""
+    from jb_store.auth import current_actor
+
+    a = latest(p, pkg_index)
+    if not a or a["id"] != generation_id:
+        raise WorkflowError("只能确认本包最新生成版本，请刷新后重试")
+    if not profile or profile != a["profile"]:
+        raise WorkflowError("当前企业与生成文件使用的企业不一致，请重新生成")
+    reasons = source_blockers(s, p, a, out_dir, profile)
+    if reasons:
+        raise WorkflowError("；".join(reasons))
+    count = plan_state(a, out_dir)["count"]
+    if not count:
+        raise WorkflowError("本版本没有需要确认的 AI 拟实施响应")
+    confirmation = {"actor": current_actor(), "at": datetime.utcnow().isoformat(timespec="seconds"),
+                    "count": count, "files": dict(a["files"])}
+    save_artifact(p, {**a, "plan_confirmation": confirmation})
+    trm = TRM.model_validate(p.trm_confirmed or p.trm)
+    pkg_no = trm.packages[pkg_index].pkg_no if pkg_index < len(trm.packages) else ""
+    pm.log_event(s, p.id, "plans_confirmed",
+                 f"{pkg_no} 确认 {count} 条 AI 拟实施响应" + (f"（第 {a['version']} 版）" if a.get("version") else ""),
+                 {"pkg_no": pkg_no, "generation_id": a["id"], "count": count})
+    return {"count": count, "confirmed": confirmation}
 
 
 def review_generation(s, p: Project, pkg_index: int, profile: str, out_dir: str) -> dict:
@@ -290,18 +353,21 @@ def review_generation(s, p: Project, pkg_index: int, profile: str, out_dir: str)
     trm, cp, _ = inputs(s, p, a["profile"])
     pkg = trm.packages[pkg_index]
     cp = selected_profile(p, pkg_index, cp)
-    texts, todos = {}, {}
+    from .master import blank_form_tables
+
+    texts, todos, blank = {}, {}, {}
     for name in a["files"]:
         path = str(Path(out_dir) / name)
         todos[name] = scan_docx(path)
         d = docx.Document(path)
         texts[name] = "\n".join([x.text for x in d.paragraphs] +
                                 [c.text for t in d.tables for r in t.rows for c in r.cells])
+        blank[name] = blank_form_tables(d)
     product = pick_product(cp, pkg, a.get("product_model") or None)
     rule_settings = settings(s)
     rep = review(Context(trm=trm, pkg=pkg, profile=cp,
                          tech_params=[fill_spec(sd, product) for sd in pkg.spec_docs],
-                         docx_todos=todos, doc_texts=texts,
+                         docx_todos=todos, doc_texts=texts, blank_tables=blank,
                          open_date=(p.open_time or trm.key_terms.bid_open_time
                                     or p.deadline or trm.key_terms.bid_deadline or "")[:10] or None),
                  settings=rule_settings)
@@ -341,16 +407,16 @@ def workflow_state(s, p: Project, pkg_index: int, profile: str, out_dir: str) ->
     a = latest(p, pkg_index)
     if a:
         task = s.get(Task, a["id"])
-        can_review, issues = _check_version(s, p, a, out_dir, profile, active)
+        can_review, issues, plans = _check_version(s, p, a, out_dir, profile, active)
     else:
-        task, can_review = None, False
+        task, can_review, plans = None, False, None
         issues = _project_issues(p, active)
         issues.append(WorkflowIssue(code="not_generated", message="请先生成文件，再审查和正式导出"))
     return WorkflowState(
         pkg_index=pkg_index, result_key=trm.package_key(pkg_index), requested_profile=profile or None,
         preflight=preflight, active_task_id=active, profile=a["profile"] if a else None,
         generation_id=a["id"] if a else None, generation=task.result if task else None,
-        review=a.get("review") if a else None, issues=issues, can_review=can_review,
+        review=a.get("review") if a else None, issues=issues, can_review=can_review, plans=plans,
         exports=a.get("exports", []) if a and not issues else [],
     ).model_dump()
 
@@ -369,7 +435,17 @@ def formal_export(s, p: Project, filename: str, out_dir: str, want_pdf: bool, fo
                     if a.get("version") else f"正式_{uuid.uuid4().hex[:12]}_{filename}")
             copy = Path(tmp) / name
             shutil.copyfile(Path(out_dir) / filename, copy)
+            # 门禁已要求确认；此处只在副本上去前缀，并复核没有残留。
+            stripped = strip_plans(str(copy))
+            if count_plans(str(copy)):
+                result.update(blocked_by=["AI 拟实施响应前缀未能全部去除，请重新生成后再导出"], blocked_count=1)
+                pm.log_event(s, p.id, "exported", f"正式导出 {filename}：未能完成",
+                             {"filename": filename, "generation_id": a["id"], "ok": False,
+                              "blocked_by": result["blocked_by"]})
+                return result
             res = export(str(copy), want_pdf=want_pdf)
+            if stripped:
+                res.notes.insert(0, f"已去除 {stripped} 处“{PLAN_PREFIX}”前缀")
             # PDF 转换可能耗时数分钟，发布前再次读取资料与规则，防止期间变更。
             s.expire_all()
             s.refresh(p)

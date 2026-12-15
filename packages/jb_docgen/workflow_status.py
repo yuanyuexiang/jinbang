@@ -11,12 +11,19 @@ class WorkflowIssue(BaseModel):
         "not_generated", "trm_unconfirmed", "task_active", "superseded", "profile_mismatch",
         "inputs_changed", "inputs_missing", "confirmation_stale", "team_incomplete",
         "file_changed", "file_unreadable", "layout_issue", "preparation_incomplete",
-        "review_required", "rules_changed", "review_blocked", "placeholders",
+        "review_required", "rules_changed", "review_blocked", "placeholders", "plans_unconfirmed",
     ]
     message: str
 
 
-NextAction = Literal["wait", "confirm_trm", "prepare", "regenerate", "review", "resolve", "export"]
+NextAction = Literal[
+    "wait", "confirm_trm", "prepare", "regenerate", "review", "confirm_plans", "resolve", "export",
+]
+
+
+class PlanState(BaseModel):
+    count: int
+    confirmed: Optional[dict]
 
 
 class WorkflowState(BaseModel):
@@ -30,6 +37,7 @@ class WorkflowState(BaseModel):
     generation_id: Optional[str]
     generation: Optional[dict]
     review: Optional[dict]
+    plans: Optional[PlanState] = None
     exports: list[dict]
     preflight: list[dict]
     issues: list[WorkflowIssue]
@@ -81,4 +89,6 @@ class WorkflowState(BaseModel):
             return "export"
         if self.can_review and codes & {"review_required", "rules_changed"}:
             return "review"
+        if codes == {"plans_unconfirmed"}:
+            return "confirm_plans"
         return "resolve"

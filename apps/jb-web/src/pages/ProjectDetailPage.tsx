@@ -14,7 +14,7 @@ const EVENT_COLOR: Record<string, string> = {
   exported: 'green', outcome: 'green', deadline: 'orange',
 }
 const EVENT_CN: Record<string, string> = {
-  parsed: '读取采购文件', confirmed: '确认', qualified: '自检', generated: '生成', reviewed: '审查', scored: '评分', exported: '导出', outcome: '结果', deadline: '时间',
+  plans_confirmed: '确认拟实施响应', parsed: '读取采购文件', confirmed: '确认', qualified: '自检', generated: '生成', reviewed: '审查', scored: '评分', exported: '导出', outcome: '结果', deadline: '时间',
 }
 const OUTCOMES = [{ value: '', label: '在投' }, { value: 'submitted', label: '已递交' }, { value: 'won', label: '中标' }, { value: 'lost', label: '未中标' }, { value: 'abandoned', label: '放弃' }]
 const fmt = fmtUtc

@@ -23,6 +23,7 @@ const ACTION_TITLE: Record<WorkflowAction, string> = {
   prepare: '请先核对本包投标准备',
   regenerate: '请更新标书后重新检查',
   review: '请检查本版投标文件',
+  confirm_plans: '请投标负责人审阅并确认本版拟实施响应',
   resolve: '请处理以下问题后再导出',
   export: '检查已完成，可以导出正式文件',
 }
@@ -137,6 +138,33 @@ export default function WorkbenchPage() {
     const { error } = await matrixQuery.refetch()
     if (error) message.error(errorMessage(error))
   }
+  const confirmPlans = () => {
+    const plans = flow?.plans
+    if (!canReview || !profile || !flow?.generation_id || !plans?.count || plans.confirmed) return
+    const generationId = flow.generation_id
+    Modal.confirm({
+      title: `确认 ${plans.count} 条 AI 拟实施响应`,
+      okText: '已逐条审阅，确认', cancelText: '暂不确认',
+      content: <>
+        <p>技术文件中以“拟实施响应（供投标负责人确认）”开头的段落由 AI 起草，属于对外承诺。</p>
+        <p>请先下载草稿逐条审阅方法、交付物与承诺是否可行。确认后系统记录确认人和时间，正式导出时去除该前缀。重新生成后需重新确认。</p>
+      </>,
+      onOk: async () => {
+        setBusy(true)
+        try {
+          await api.confirmPlans(id, profile, pkgIndex, generationId)
+          message.success('已确认，正式导出时将去除前缀')
+          void qc.invalidateQueries({ queryKey: ['project-detail', id] })
+          void qc.invalidateQueries({ queryKey: ['requirements', id] })
+        } catch (e) {
+          message.error(errorMessage(e))
+        } finally {
+          await refreshFlow()
+          setBusy(false)
+        }
+      },
+    })
+  }
   const doExport = async (fn: string) => {
     if (!canExport) return
     setBusy(true)
@@ -235,6 +263,11 @@ export default function WorkbenchPage() {
               : !running && (flow.stale || flow.next_action === 'prepare' || flow.next_action === 'resolve')
                 ? <Button onClick={goToGeneration}>返回准备资料</Button> : undefined}
           />}
+          {!flowError && !flow?.stale && !!flow?.plans?.count && (flow.plans.confirmed
+            ? <Alert style={{ marginTop: 12 }} type="info" showIcon message={`${flow.plans.count} 条 AI 拟实施响应已由 ${flow.plans.confirmed.actor || '未知用户'} 于 ${fmtUtc(flow.plans.confirmed.at)} 确认`} description="正式导出时去除“拟实施响应（供投标负责人确认）”前缀。草稿保持原样。" />
+            : <Button style={{ marginTop: 12 }} type="primary" disabled={!canReview} onClick={confirmPlans}>
+                审阅后确认 {flow.plans.count} 条拟实施响应
+              </Button>)}
           {gen.generation_mode === 'incomplete_draft' && <Typography.Paragraph type="secondary">本版本为待完善草稿，补齐资料后请更新。</Typography.Paragraph>}
         </Card>
       </>}
