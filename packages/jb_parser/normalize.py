@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Optional
 
 from .trm import KeyTerms, PrenoticeClause
@@ -15,16 +16,21 @@ _DATE_PAT = re.compile(r"(\d{4}年\d{1,2}月\d{1,2}日[\d:：时分\s]*)")
 # 招标公告 5.1：投标文件提交的截止时间（投标截止时间，下同）为2026年8月7日14:00时（北京时间）
 #   变体（四样本实测）："…截止时间…为…" / "…截止时间…：…"；"上午8:00" / "09:30时" / "8:00时"；竞谈为"首次应答截止时间"
 _DEADLINE_PAT = re.compile(
-    r"(?:投标|应答|响应)文件提交的截止时间[^\n。]{0,40}?(\d{4})年(\d{1,2})月(\d{1,2})日\s*(上午|下午)?\s*(\d{1,2})[:：](\d{2})")
+    r"(?:投标|应答|响应)文件提交的截止时间[^\n。]{0,40}?(\d{4})年(\d{1,2})月(\d{1,2})日\s*(上午|下午)?\s*(\d{1,2})(?:[:：]|时)(\d{2})(?:分)?")
 _OPEN_SAME_PAT = re.compile(r"开标时间[:：]?\s*同(?:投标|应答)截止时间")
-_OPEN_PAT = re.compile(r"开标时间[:：]?\s*(\d{4})年(\d{1,2})月(\d{1,2})日\s*(上午|下午)?\s*(\d{1,2})[:：](\d{2})")
+_OPEN_PAT = re.compile(r"开标时间[:：]?\s*(\d{4})年(\d{1,2})月(\d{1,2})日\s*(上午|下午)?\s*(\d{1,2})(?:[:：]|时)(\d{2})(?:分)?")
 
 
-def _iso(y: str, mo: str, d: str, ampm: Optional[str], h: str, mi: str) -> str:
+def _iso(y: str, mo: str, d: str, ampm: Optional[str], h: str, mi: str) -> Optional[str]:
     hour = int(h)
     if ampm == "下午" and hour < 12:
         hour += 12
-    return f"{int(y):04d}-{int(mo):02d}-{int(d):02d} {hour:02d}:{int(mi):02d}"
+    if ampm == "上午" and hour == 12:
+        hour = 0
+    try:
+        return datetime(int(y), int(mo), int(d), hour, int(mi)).strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return None
 
 
 def extract_announcement_terms(text: str, kt: KeyTerms) -> None:
@@ -102,5 +108,6 @@ def extract_key_terms(clauses: list[PrenoticeClause]) -> KeyTerms:
 
     c = _find(clauses, "增值税")
     if c:
-        kt.vat_note = c.content[:120]
+        start = c.content.find("增值税")
+        kt.vat_note = c.content[max(0, start):max(0, start) + 240]
     return kt

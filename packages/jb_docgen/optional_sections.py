@@ -24,6 +24,16 @@ def apply_optional_sections(doc, ctx) -> None:
         if heading is None:
             continue
         number = int(re.match(r'^(\d+)', heading.text.strip())[1])
+        if topic == '联合体协议书':
+            # 协议内的“3、4、…”属于协议正文，并非下一份格式。
+            end = M.find_paragraph(doc, r'^（二）商务偏差表$', after=heading)
+            if end is not None and M.norm(heading.text).startswith('2.联合体协议书'):
+                from .commercial_document import _omit
+                first = M.find_paragraph(doc, r'.+', 2000, after=heading)
+                if first is not None and first._p is not end._p:
+                    _omit(first, end)
+                M.insert_paragraph_after(doc, heading._p, decision.get('reason') or '不适用')
+                continue
         node = heading._p.getnext()
         while node is not None and node.tag != qn('w:sectPr'):
             if node.tag == qn('w:p'):

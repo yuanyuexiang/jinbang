@@ -35,6 +35,7 @@ class Certificate(SourcedRecord):
     name: str = ""              # 如"质量管理体系认证证书"
     cert_type: str = ""         # 体系认证/资质等级/许可证/信用等级/...
     number: str = ""
+    scope: str = ""
     issuer: str = ""
     level: str = ""             # 等级（如 AAA / 二级）
     includes_tax_registration: bool = False
@@ -114,6 +115,7 @@ class FinancialYear(SourcedRecord):
     id: str = ""
     year: str = ""
     report_kind: Literal["independent", "comparative"] = "independent"
+    capital_wan: Optional[float] = None
     revenue_wan: Optional[float] = None
     net_profit_wan: Optional[float] = None
     asset_wan: Optional[float] = None
@@ -190,13 +192,26 @@ class RegistrationFact(BaseModel):
 
 
 class Shareholder(BaseModel):
+    controlling: Optional[bool] = None
     name: str
     amount_wan: Optional[float] = Field(default=None, ge=0)
     ratio: Optional[float] = Field(default=None, ge=0, le=100)
     source: str = ""
 
 
+class Officer(BaseModel):
+    name: str
+    title: str
+    age: Optional[int] = Field(default=None, ge=0, le=150)
+    major: str = ""
+
+
 class CompanyProfile(BaseModel):
+    officers: list[Officer] = Field(default_factory=list)
+    overview: str = ""
+    overview_verified: bool = False
+    legal_person_title: str = ""
+    legal_person_age: Optional[int] = Field(default=None, ge=0, le=150)
     name: str = ""
     credit_code: str = ""
     legal_or_admin: str = ""        # 行政/技术负责人（样本口径）

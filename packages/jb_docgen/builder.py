@@ -19,7 +19,8 @@ from jb_kb.models import CompanyProfile, Product
 from jb_kb.selection import certificate_validity
 from jb_parser.trm import TRM, PackageTRM
 
-from .evidence import certificates_for, insert_credit, insert_scans
+from .commercial import deviation
+from .evidence import certificates_for, general_certificates, insert_credit, insert_scans
 from .placeholders import todo
 from .techparams import TechParamResult, deviation_rows, fill_spec
 from .techparams import star_text as _star
@@ -65,6 +66,7 @@ def append_spec_responses(doc, anchor_el, ctx, section_level: int = 1,
 
 @dataclass
 class GenContext:
+
     trm: TRM
     pkg: PackageTRM
     profile: CompanyProfile
@@ -74,6 +76,7 @@ class GenContext:
     spec_paths: dict = field(default_factory=dict)         # 规范书 spec_id（或 source）→ 原 docx 路径（逐条响应用）
     response_plans: dict = field(default_factory=dict)
     relationship_confirmation: Optional[dict] = None
+    identity_inserted: bool = False
     todos: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)          # 生成过程说明（母版回退原因等）
     attachment_layouts: dict = field(default_factory=dict)  # 经核对的原始图片 inline XML（裁切/旋转）
@@ -92,22 +95,22 @@ def fill_blanks(text: str, ctx: GenContext) -> str:
     t = text
     p, k, b = ctx.pkg, ctx.profile, ctx.trm
     subs = [
-        (r"招标编号：\s*(?=，)", "招标编号：" + ctx.need(b.batch_no, "招标编号")),
-        (r"项目名称：\s*(?=，)", "项目名称：" + ctx.need(p.project_name or b.batch_name, "项目名称")),
-        (r"分标名称：\s*(?=，)", "分标名称：" + ctx.need(p.sub_name, "分标名称")),
-        (r"包名称：\s*(?=招标文件)", "包名称：" + ctx.need(p.pkg_no, "包名称")),
-        (r"_{3,}（投标人名称）", ctx.need(k.name, "投标人名称") + "（投标人名称）"),
-        (r"_{3,}（应答人名称）", ctx.need(k.name, "应答人名称") + "（应答人名称）"),
-        (r"法定地址：(?=。)", "法定地址：" + ctx.need(k.address, "法定地址")),
-        (r"_{3,}（营业执照法定代表人（单位负责人））", ctx.need(k.legal_person, "法定代表人姓名") + "（营业执照法定代表人（单位负责人））"),
-        (r"特授权_{3,}", "特授权" + ctx.need(k.authorized_rep, "被授权人姓名")),
-        (r"XX（招标编号）", ctx.need(b.batch_no, "招标编号") + "（招标编号）"),
-        (r"（分标编号及名称）", f"（{p.sub_no} {p.sub_name}）" if p.sub_no or p.sub_name else "（分标编号及名称）"),
-        (r"（包号）（包名称）", f"（{p.pkg_no}）" if p.pkg_no else "（包号）（包名称）"),
-        (r"职务：_{3,}", "职务：" + ctx.need(k.authorized_rep_title, "被授权人职务")),
+        (r"招标编号：\s*(?=，)", lambda _: "招标编号：" + ctx.need(b.batch_no, "招标编号")),
+        (r"项目名称：\s*(?=，)", lambda _: "项目名称：" + ctx.need(p.project_name or b.batch_name, "项目名称")),
+        (r"分标名称：\s*(?=，)", lambda _: "分标名称：" + ctx.need(p.sub_name, "分标名称")),
+        (r"包名称：\s*(?=招标文件)", lambda _: "包名称：" + ctx.need(p.pkg_name or p.demand_details.get("包名称"), "包名称")),
+        (r"_{3,}（投标人名称）", lambda _: ctx.need(k.name, "投标人名称") + "（投标人名称）"),
+        (r"_{3,}（应答人名称）", lambda _: ctx.need(k.name, "应答人名称") + "（应答人名称）"),
+        (r"法定地址：(?=。)", lambda _: "法定地址：" + ctx.need(k.address, "法定地址")),
+        (r"_{3,}（营业执照法定代表人（单位负责人））", lambda _: ctx.need(k.legal_person, "法定代表人姓名") + "（营业执照法定代表人（单位负责人））"),
+        (r"特授权_{3,}", lambda _: "特授权" + ctx.need(k.authorized_rep, "被授权人姓名")),
+        (r"XX（招标编号）", lambda _: ctx.need(b.batch_no, "招标编号") + "（招标编号）"),
+        (r"（分标编号及名称）", lambda _: f"（{p.sub_no} {p.sub_name}）" if p.sub_no or p.sub_name else "（分标编号及名称）"),
+        (r"（包号）（包名称）", lambda _: f"（{p.pkg_no}）（{ctx.need(p.pkg_name or p.demand_details.get('包名称'), '包名称')}）"),
+        (r"^\s*职务：_{3,}", lambda _: "职务：" + ctx.need(k.authorized_rep_title, "被授权人职务")),
     ]
     for pat, rep in subs:
-        t = re.sub(pat, lambda _m, r=rep: r, t)
+        t = re.sub(pat, rep, t)
     return t
 
 
@@ -223,6 +226,7 @@ def _cover(d, ctx: GenContext, kind: str):
     _p(d, f"项目名称：{ctx.need(ctx.pkg.project_name or ctx.trm.batch_name, '项目名称')}")
     _p(d, f"招标编号：{ctx.need(ctx.trm.batch_no, '招标编号')}")
     _p(d, f"分标/包：{ctx.pkg.sub_no} {ctx.pkg.sub_name} {ctx.pkg.pkg_no}".strip())
+    _p(d, f"包名称：{ctx.need(ctx.pkg.pkg_name or ctx.pkg.demand_details.get('包名称'), '包名称')}")
     _p(d, f"投标人：{ctx.need(ctx.profile.name, '投标人名称')}")
     _p(d, "法定代表人（单位负责人）或其授权代表人：　　　　（签字）")
     d.add_page_break()
@@ -249,12 +253,15 @@ def build_commercial(ctx: GenContext, out_path: str) -> str:
     for line in paras:
         _p(d, fill_blanks(line, ctx))
     _p(d, f"投标人：{k.name}（盖章）")
-    _p(d, f"授权代表姓名：{ctx.need(k.authorized_rep, '授权代表姓名')}　职务：{ctx.need(k.authorized_rep_title, '授权代表职务')}")
+    if k.bid_context.get('authorization', {}).get('mode') == 'legal':
+        _p(d, f"法定代表人：{ctx.need(k.legal_person, '法定代表人姓名')}")
+    else:
+        _p(d, f"授权代表姓名：{ctx.need(k.authorized_rep, '授权代表姓名')}　职务：{ctx.need(k.authorized_rep_title, '授权代表职务')}")
     _p(d, "日期：　　年　　月　　日")
 
     _h(d, "商务偏差表", 1)
     _table(d, ["序号", "招标文件条目号", "招标文件条款", "投标文件条款", "偏差说明"],
-           [["1", "/", "/", "/", "无偏差"]])
+           [["1", "/", "/", "/", deviation(ctx, "business")]])
 
     _h(d, "投标人与国家电网公司系统人员关系说明", 1)
     from .relationships import append_plain
@@ -276,9 +283,10 @@ def build_commercial(ctx: GenContext, out_path: str) -> str:
     insert_scans(ctx, d, d.paragraphs[-1]._p, [a for c in certificates_for(k, "tax") for a in c.attachments], "税务登记证明")
 
     _h(d, "符合招标文件投标人资格要求的证明文件", 1)
-    if k.certificates:
+    certs = general_certificates(k)
+    if certs:
         _table(d, ["序号", "证书名称", "类别", "有效期"],
-               [[str(i + 1), c.name, c.cert_type, certificate_validity(c) or todo(f"{c.name}有效期")] for i, c in enumerate(k.certificates)])
+               [[str(i + 1), c.name, c.cert_type, certificate_validity(c) or todo(f"{c.name}有效期")] for i, c in enumerate(certs)])
     else:
         _p(d, todo("资质证书清单"))
     _h(d, "查询报告及截图", 2)
@@ -297,9 +305,14 @@ def build_commercial(ctx: GenContext, out_path: str) -> str:
     else:
         _p(d, todo("近三年财务审计报告"))
 
-    _h(d, "法定代表人（单位负责人）授权委托书", 1)
-    for line in _format_block(ctx, "授权委托书") or [todo("授权委托书正文")]:
-        _p(d, fill_blanks(line, ctx))
+    if k.bid_context.get('authorization', {}).get('mode') == 'legal':
+        _h(d, "法定代表人身份证明", 1)
+        _p(d, f"姓名：{ctx.need(k.legal_person, '法定代表人姓名')}  职务：{ctx.need(k.legal_person_title, '法定代表人职务')}")
+        _p(d, todo("对照采购原件核实法定代表人身份证明格式及签章"))
+    else:
+        _h(d, "法定代表人（单位负责人）授权委托书", 1)
+        for line in _format_block(ctx, "授权委托书") or [todo("授权委托书正文")]:
+            _p(d, fill_blanks(line, ctx))
 
     blk = _format_block(ctx, "信用承诺书")
     if blk:
@@ -335,7 +348,7 @@ def build_technical(ctx: GenContext, out_path: str) -> tuple[str, list[TechParam
         _table(d, ["序号", "对应条款", "招标文件要求", "投标响应", "偏差说明"],
                [[x["序号"], x["对应条款"], x["招标文件要求"], x["投标响应"], x["偏差说明"]] for x in all_dev])
     else:
-        _table(d, ["序号", "对应条款", "招标文件要求", "投标响应", "偏差说明"], [["1", "/", "/", "/", "无偏差"]])
+        _table(d, ["序号", "对应条款", "招标文件要求", "投标响应", "偏差说明"], [["1", "/", "/", "/", deviation(ctx, "technical")]])
 
     # 2. 业绩文件
     _h(d, "业绩文件", 1)

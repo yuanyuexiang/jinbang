@@ -37,8 +37,14 @@ def insert_scans(ctx, doc, anchor_el, ids: list[str], what: str):
     return last
 
 
+def general_certificates(profile):
+    """项目专用凭证只在确认的用途下装配，尤其不能把身份证明放入资质表。"""
+    from .commercial import SPECIAL
+    return [c for c in profile.certificates if c.cert_type not in SPECIAL and c.status == 'approved']
+
+
 def certificates_for(profile, kind: str):
-    certs = profile.certificates
+    certs = general_certificates(profile)
     if kind == "business":
         return [c for c in certs if "营业执照" in c.name]
     if kind == "tax":

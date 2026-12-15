@@ -59,6 +59,21 @@ def split_chapters(doc) -> list[Chapter]:
                     if paras[i] == title:
                         start_by_no[no] = i
                         break
+    # 目录、章节引用可能带句号，而实际标题没有章号。须由后续分册边界佐证。
+    for no, start in list(start_by_no.items()):
+        title = titles[no].rstrip("。；;")
+        if title not in {"应答文件格式", "投标文件格式", "响应文件格式"}:
+            continue
+        prev = start_by_no.get(no - 1, -1)
+        if start > prev and not titles[no].endswith(("。", "；", ";")):
+            continue
+        for i in range(max(prev, start) + 1, len(paras)):
+            if re.sub(r"\s", "", paras[i]) != title:
+                continue
+            parts = [re.sub(r"\s", "", text) for text in paras[i + 1:]]
+            if all(t in parts for t in ("一、价格文件", "二、商务文件", "三、技术文件")):
+                start_by_no[no], titles[no] = i, title
+                break
     starts = sorted((st, no) for no, st in start_by_no.items())
     chapters: list[Chapter] = []
     for k, (start, no) in enumerate(starts):

@@ -78,7 +78,7 @@ def append_team_document(path, profile):
 
 def append_authorization_document(path, ctx):
     authority = ctx.profile.bid_context.get('authorization')
-    if not authority:
+    if not authority or ctx.identity_inserted:
         return
     from .master_builder import _insert_scans
     from .placeholders import todo
@@ -86,6 +86,11 @@ def append_authorization_document(path, ctx):
     if any(re.search(r'授权委托书.*本项目无需提供', p.text) for p in doc.paragraphs):
         return
     heading = doc.add_heading('本次授权人身份证明附件', level=2)
+    if authority.get('legal_attachments') or authority.get('mode') == 'legal':
+        _insert_scans(ctx, doc, heading._p, authority.get('legal_attachments', []), '法定代表人身份证明')
+    if authority.get('mode') == 'legal':
+        doc.save(path)
+        return
     if authority['attachments']:
         _insert_scans(ctx, doc, heading._p, authority['attachments'], authority['name'] + '身份证明')
     else:

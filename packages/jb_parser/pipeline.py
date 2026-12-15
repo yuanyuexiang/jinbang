@@ -10,9 +10,10 @@ import os
 import re
 import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional
 
-from . import classify, docx_utils, extract, normalize, scoring, unpack
+from . import classify, docx_utils, extract, normalize, scoring, tender, unpack
 from .trm import TRM, PackageTRM
 
 PKG_ZIP_PAT = re.compile(r"(?P<package>包\d+|[A-Z]+\d+-\d+)_完整(?:招标|采购)文件_\d+")
@@ -45,7 +46,17 @@ def parse_package_dir(root: str, files: list[str], trm: TRM,
     manifest = classify.build_manifest(root, files)
     pkg = PackageTRM(sub_no=sub_no, sub_name=sub_name, pkg_no=pkg_no)
 
-    main_rel = manifest.first(classify.MAIN_DOC)
+    def original(category, label):
+        paths = manifest.by_category.get(category, [])
+        if paths:
+            pkg.sources[category] = paths
+        choices = tender.unique_sources(root, paths)
+        if len(choices) > 1:
+            pkg.conflicts.append(f"{label}存在多个不同版本，请核对原件并保留适用版本")
+            return None
+        return choices[0] if choices else None
+
+    main_rel = original(classify.MAIN_DOC, "采购主文件")
     if main_rel:
         identities = {(m.group(1), m.group(2), m.group(3)) for m in ECP_IDENTITY_PAT.finditer(main_rel)}
         if len(identities) == 1:
@@ -69,17 +80,17 @@ def parse_package_dir(root: str, files: list[str], trm: TRM,
     else:
         trm.warnings.append(f"{pkg_no or root}: 未找到六章主文件")
 
-    ann_rel = manifest.first(classify.ANNOUNCEMENT)
-    if ann_rel and (not trm.batch_name or trm.key_terms.bid_deadline is None):
+    ann_rel = original(classify.ANNOUNCEMENT, "公告")
+    if ann_rel:
         try:
             ann = docx_utils.load(os.path.join(root, ann_rel))
             if not trm.batch_name:
                 trm.batch_name = extract.batch_name_from_doc(ann, limit=120)
-            normalize.extract_announcement_terms(docx_utils.full_text(ann), trm.key_terms)
+            tender.apply_notice(ann, trm, pkg, ann_rel)
         except Exception as exc:
             trm.warnings.append(f"{pkg_no or root}: 招标公告解析失败 {exc}")
 
-    goods_rel = manifest.first(classify.GOODS_LIST_XLSX)
+    goods_rel = original(classify.GOODS_LIST_XLSX, "货物清单")
     if goods_rel:
         pkg.materials = extract.extract_goods_list(os.path.join(root, goods_rel))
         apply_goods_identity(pkg, goods_rel, trm.batch_no)
@@ -92,7 +103,7 @@ def parse_package_dir(root: str, files: list[str], trm: TRM,
         mine = [q for q in all_rows if key and (key in q.sub_name or (sub_name and sub_name in q.sub_name))]
         pkg.qualification = mine if mine else all_rows
 
-    demand_rel = manifest.first(classify.SERVICE_DEMAND_XLSX)
+    demand_rel = original(classify.SERVICE_DEMAND_XLSX, "需求一览表")
     if demand_rel and pkg.pkg_no:
         rec = extract.extract_service_demand(os.path.join(root, demand_rel), pkg.pkg_no,
                                              sub_no=pkg.sub_no, sub_name=pkg.sub_name)
@@ -102,24 +113,53 @@ def parse_package_dir(root: str, files: list[str], trm: TRM,
         else:
             trm.warnings.append(f"{pkg_no}: 需求一览表中未找到本包行")
 
-    for sc_rel in manifest.by_category.get(classify.SCORING, []):
+    if main_rel:
+        tender.apply_document(doc, trm, pkg)
+    if pkg.identity_source.endswith("邀请函附件分标及分包表"):
+        sheets = manifest.by_category.get(classify.PRICE_SHEET, [])
+        pkg.sources[classify.PRICE_SHEET] = sheets
+        for rel in tender.unique_sources(root, sheets):
+            if rel.lower().endswith(".xlsx"):
+                try:
+                    tender.apply_quote(Path(root) / rel, pkg)
+                except Exception:
+                    trm.warnings.append("报价明细表无法读取，请核对物资清单")
+    indexed = []
+    for sc_rel in tender.unique_sources(root, manifest.by_category.get(classify.SCORING, [])):
         full = os.path.join(root, sc_rel)
         if sc_rel.lower().endswith((".xlsx", ".xls")):
+            sheets = scoring.indexed_templates(full, sc_rel, pkg)
+            if sheets is not None:
+                indexed.extend(sheets)
+                continue
             tpl = scoring.parse_xlsx(full, sc_rel)
         else:
             tpl = scoring.parse_docx_name_only(sc_rel)
         if tpl and not any(t.name == tpl.name for t in trm.scoring_templates):
             trm.scoring_templates.append(tpl)
 
-    for spec_rel in manifest.by_category.get(classify.SPEC_DOC, []):
+    if pkg.scoring_ref.indexed:
+        for kind in ("tech", "biz"):
+            hits = [t for t in indexed if t.kind == kind]
+            if len(hits) == 1:
+                tpl = hits[0]
+                setattr(pkg.scoring_ref, kind + "_template", tpl.name)
+                if not any(t.name == tpl.name for t in trm.scoring_templates):
+                    trm.scoring_templates.append(tpl)
+            else:
+                trm.warnings.append(f"{pkg.pkg_no} 详评细则未唯一匹配，请核对绩效适用性和分标")
+    originals = manifest.by_category.get(classify.SPEC_DOC, [])
+    if originals:
+        pkg.sources[classify.SPEC_DOC] = originals
+    for spec_rel in tender.unique_sources(root, originals):
         sd = extract.extract_spec(os.path.join(root, spec_rel), spec_rel)
-        if sd and (sd.spec_id or sd.param_rows or sd.n_paragraphs > 10):
+        if sd and (sd.reference_only or sd.spec_id or sd.param_rows or sd.n_paragraphs > 10):
             pkg.spec_docs.append(sd)
     # 同一规范书正文与封面 docx 都会命中，按 spec_id 去重，保留参数行多的；都无参数表时保留正文长的
     dedup = {}
     for sd in pkg.spec_docs:
         key = sd.spec_id or sd.source
-        if key not in dedup or (len(sd.param_rows), sd.n_paragraphs) > (len(dedup[key].param_rows), dedup[key].n_paragraphs):
+        if key not in dedup or (not sd.reference_only, len(sd.param_rows), sd.n_paragraphs) > (not dedup[key].reference_only, len(dedup[key].param_rows), dedup[key].n_paragraphs):
             dedup[key] = sd
     pkg.spec_docs = list(dedup.values())
     # 需求表项目名称与规范正文/文件名匹配时，隔离混入的其他项目封面。
@@ -141,6 +181,9 @@ def parse_package_dir(root: str, files: list[str], trm: TRM,
             # 通用技术正文可能没有项目名，不能仅凭名称不匹配就丢弃。
             pkg.spec_docs = [sd for sd in pkg.spec_docs if sd not in covers]
 
+    if any(not sd.reference_only and (sd.param_rows or sd.n_paragraphs > 10)
+           for sd in pkg.spec_docs):
+        pkg.spec_docs = [sd for sd in pkg.spec_docs if not sd.reference_only]
     trm.packages.append(pkg)
 
 
@@ -184,6 +227,9 @@ def parse(zip_path: str, workdir: Optional[str] = None) -> TRM:
             pkg_no = mpkg.group("package")
         parse_package_dir(workdir, res.files, trm,
                           sub_no=sub_no, sub_name=sub_name, pkg_no=pkg_no)
+    trm.submission_table = list({r.model_dump_json(): r for r in trm.submission_table}.values())
+    trm.key_terms.submission_notes = list(dict.fromkeys(trm.key_terms.submission_notes))
+    trm.warnings = list(dict.fromkeys(trm.warnings))
     return trm
 
 
@@ -218,6 +264,10 @@ def package_files(zip_path: str, pkg: Optional[PackageTRM] = None, sub_no: str =
 
     # 仅在指定分标/包内选取。单包 ZIP 可能没有包目录，此时只接受唯一候选。
     cands = [f for f in cands if matches(f)]
+    scopes = {tuple(part for part in f.split("/") if PKG_ZIP_PAT.search(part) or SUB_DIR_PAT.match(part))
+              for f in cands}
+    if len(scopes) <= 1:
+        cands = tender.unique_sources(workdir, cands)
     if len(cands) > 1:
         raise ValueError("本包主文件不唯一，需人工核对原件")
     if cands:
@@ -226,6 +276,7 @@ def package_files(zip_path: str, pkg: Optional[PackageTRM] = None, sub_no: str =
         src = sd.source.replace("\\", "/")
         hits = [f for f in res.files if matches(f) and (
             f.replace("\\", "/") == src or f.replace("\\", "/").endswith("/" + src))]
+        hits = tender.unique_sources(workdir, hits)
         if len(hits) != 1:
             raise ValueError(f"本包规范书原件缺失或不唯一：{src}")
         out.spec_docs[sd.spec_id or sd.source] = os.path.join(workdir, hits[0])

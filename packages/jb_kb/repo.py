@@ -168,6 +168,8 @@ def save_main(s: Session, name: str, fields: dict, *,
     if current is None:
         current = CompanyProfile(name=name)
     data = current.model_dump()
+    if "overview" in fields and fields["overview"] != current.overview:
+        data["overview_verified"] = False
     data.update({k: v for k, v in fields.items()
                  if k not in LIST_FIELDS and k not in ("field_sources", "registry_details")})
     data["field_sources"] = {

@@ -486,7 +486,7 @@ def blank_form_tables(doc) -> list[str]:
         if len(cells_by_grid(rows[0])) < 3 or not any(header):
             continue
         body = [[norm(c.text) for c in cells_by_grid(row).values()] for row in rows[1:]]
-        if all(len(texts) >= 3 and not any(texts[1:]) for texts in body):
+        if all(len(texts) >= 3 and not any(v for v in texts[1:] if v not in {"附件附于表格下方", "附件附后", "附扫描件", "……", "…"}) for texts in body):
             found.append("｜".join(dict.fromkeys(h for h in header if h))[:60])
     return found
 

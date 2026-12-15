@@ -4,10 +4,11 @@ from __future__ import annotations
 import re
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_TAB_ALIGNMENT, WD_TAB_LEADER
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Cm, Pt, RGBColor
+from docx.shared import Pt, RGBColor
 from lxml import etree
 
 _TOC = etree.XPath(
@@ -23,7 +24,7 @@ def _field(paragraph, instruction: str) -> None:
     paragraph._p.append(field)
 
 
-def _toc_field(entries) -> None:
+def _toc_field(entries, scoped=False) -> None:
     """用原生 TOC 复杂域包裹缓存目录，WPS 可执行“更新整个目录”。"""
     run = OxmlElement('w:r')
     begin = OxmlElement('w:fldChar')
@@ -32,7 +33,8 @@ def _toc_field(entries) -> None:
     run.append(begin)
     instruction = OxmlElement('w:instrText')
     instruction.set(qn('xml:space'), 'preserve')
-    instruction.text = ' TOC \\o "1-3" \\h \\z \\u '
+    instruction.text = (' TOC \\t "JBHeading1,1,JBHeading2,2,JBHeading3,3,JBHeading4,4" \\h \\z '
+                        if scoped else ' TOC \\o "1-4" \\h \\z \\u ')
     code = OxmlElement('w:r')
     code.append(instruction)
     separator = OxmlElement('w:r')
@@ -58,6 +60,68 @@ def _update_fields(doc) -> None:
         update = OxmlElement('w:updateFields')
         settings.append(update)
     update.set(qn('w:val'), 'true')
+
+
+def _font(target):
+    target.font.name = '宋体'
+    target.font.size = Pt(14)
+    target.font.bold = True
+    target.element.get_or_add_rPr().rFonts.set(qn('w:eastAsia'), '宋体')
+
+
+def _styles(doc, scoped):
+    for level in range(1, 5):
+        for title in (f'TOC {level}', f'JBHeading{level}' if scoped else f'Heading {level}'):
+            if title not in doc.styles:
+                style = doc.styles.add_style(title, WD_STYLE_TYPE.PARAGRAPH)
+                style.base_style = doc.styles['Normal']
+            style = doc.styles[title]
+            _font(style)
+            style.paragraph_format.line_spacing = 1.5
+            if title.startswith('TOC'):
+                style.paragraph_format.left_indent = Pt((level - 1) * 14)
+                style.paragraph_format.first_line_indent = 0
+                ind = style.element.get_or_add_pPr().get_or_add_ind()
+                ind.set(qn('w:leftChars'), str(100 * (level - 1)))
+
+
+def _headings(doc, boundary):
+    from .master import mark_heading, norm
+    started = False
+    attachment = None
+    previous = ''
+    for para in doc.paragraphs:
+        if para._p is boundary._p:
+            started = True
+            continue
+        if not started:
+            continue
+        start = para._p.xpath('./w:bookmarkStart[starts-with(@w:name,"jb_spec_")]/@w:id')
+        if start:
+            attachment = start[0]
+        if attachment is not None:
+            if attachment in para._p.xpath('./w:bookmarkEnd/@w:id'):
+                attachment = None
+            continue
+        outline = para._p.xpath('./w:pPr/w:outlineLvl/@w:val')
+        match = re.fullmatch(r'Heading ([1-4])', para.style.name)
+        level = int(outline[0])+1 if outline else int(match[1]) if match else 0
+        title = norm(para.text)
+        if not title or level not in range(1, 5):
+            continue
+        if (title.startswith(('注：', '注:', '编制说明：', '填写说明：'))
+                or re.fullmatch(r'(?:[二三]、)?(?:商务文件|技术文件)', title)):
+            mark_heading(para, 10)
+            continue
+        core = re.sub(r'^(?:（[一二三四五六七八九十]+）|\d+(?:\.\d+)*[.．、]?)', '', title)
+        core = re.split(r'（(?:如|若|响应文件中|扫描件|或事业单位|招标服务费)', core)[0]
+        if core and core == previous and (level != 1 or not title.startswith('（')):
+            mark_heading(para, 10)
+            if para.style.name.startswith('Heading '):
+                para.style = doc.styles['Normal']
+            continue
+        previous = core
+        yield para, level
 
 
 def add_navigation(path: str) -> bool:
@@ -99,20 +163,9 @@ def add_navigation(path: str) -> bool:
     body_start = next((p for p in doc.paragraphs if p._p is first_body), None)
     if body_start is None:
         return False
-    headings = []
-    started = False
-    for paragraph in doc.paragraphs:
-        if paragraph._p is boundary._p:
-            started = True
-            continue
-        outline = paragraph._p.xpath('./w:pPr/w:outlineLvl/@w:val')
-        if outline:
-            if started and paragraph.text.strip() and outline[0] in ('0', '1', '2'):
-                headings.append((paragraph, int(outline[0]) + 1))
-            continue
-        match = re.fullmatch(r"Heading ([1-3])", paragraph.style.name)
-        if started and match and paragraph.text.strip():
-            headings.append((paragraph, int(match.group(1))))
+    headings = list(_headings(doc, boundary))
+    # 原表中的普通数据格也可能继承大纲级别，WPS 更新 \u 时会将其收进目录。
+    scoped = bool(doc.tables or doc.element.xpath('.//w:bookmarkStart[starts-with(@w:name,"jb_spec_")]'))
     if not headings:
         return False
     ids = [int(x) for x in doc.element.xpath('.//w:bookmarkStart/@w:id') if x.isdigit()]
@@ -131,7 +184,15 @@ def add_navigation(path: str) -> bool:
     title.runs[0].bold = True
     title.runs[0].font.size = Pt(16)
     entries = []
+    _styles(doc, scoped)
     for paragraph, level in headings:
+        if scoped:
+            from .master import mark_heading
+            paragraph.style = doc.styles[f'JBHeading{level}']
+            mark_heading(paragraph, level)
+        paragraph.paragraph_format.line_spacing = 1.5
+        for heading_run in paragraph.runs:
+            _font(heading_run)
         while f"jb_section_{next_id}" in existing:
             next_id += 1
         name = f"jb_section_{next_id}"
@@ -145,11 +206,12 @@ def add_navigation(path: str) -> bool:
         next_id += 1
         entry = insert()
         entries.append(entry)
-        entry.paragraph_format.left_indent = Cm((level - 1) * 0.5)
+        entry.style = doc.styles[f'TOC {level}']
+        entry.paragraph_format.left_indent = Pt((level - 1) * 14)
         entry.paragraph_format.first_line_indent = 0
         entry.paragraph_format.space_after = Pt(3)
         entry.paragraph_format.space_before = Pt(0)
-        entry.paragraph_format.line_spacing = 1.0
+        entry.paragraph_format.line_spacing = 1.5
         entry.paragraph_format.keep_with_next = False
         section = doc.sections[0]
         entry.paragraph_format.tab_stops.add_tab_stop(
@@ -167,7 +229,7 @@ def add_navigation(path: str) -> bool:
         _field(entry, f" PAGEREF {name} \\h ")
     # 将分页放在正文首段，避免分页专用空段落溢出后制造整张空白页。
     body_start.paragraph_format.page_break_before = True
-    _toc_field(entries)
+    _toc_field(entries, scoped)
     _update_fields(doc)
     for level in range(1, 5):
         try:

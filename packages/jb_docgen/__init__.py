@@ -97,6 +97,7 @@ def generate(trm: TRM, pkg: PackageTRM, profile: CompanyProfile, out_dir: str,
         except Exception as exc:
             ctx.notes.append(f"技术文件母版装配失败，退回自建版式：{exc!r}")
     if mode["commercial"] == "plain":
+        ctx.identity_inserted = False
         build_commercial(ctx, com)
     if mode["technical"] == "plain":
         tech, results = build_technical(ctx, tech)

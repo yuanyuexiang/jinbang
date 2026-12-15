@@ -103,8 +103,9 @@ export default function RequirementsPanel() {
       footer={<div className="requirement-footer"><Typography.Text type="secondary">仅关联本包当前选材与当前生成版本；最终导出仍需通过本版本审查。</Typography.Text><Space><Button onClick={() => focus()}>取消</Button><Button type="primary" loading={saving} disabled={selectionLocked || (!!filename && (!blockId || !preview))} onClick={save}>保存关联与核对记录</Button></Space></div>}>
       {row && <div className="requirement-columns">
         <div><Typography.Title level={5}>1. 采购要求与原文</Typography.Title><Typography.Text type="secondary">{row.source}</Typography.Text><p className="requirement-original">{row.text}</p>
+          {row.group === 'scoring' && <Alert showIcon type="info" message={row.bid_proofs?.length ? '本包装入的证明 · ' + row.bid_proofs.join('、') : row.checked ? '本包已核对，无需另附证明' : '请在文件填写资料的“本包声明与证明”中选择本项随附证明'} />}
           {row.document ? <Collapse items={[{ key: row.document, label: '查看本包采购原件内容', children: <SourceDocument id={id} pkgIndex={pkgIndex} source={row.document} /> }]} />
-            : <Typography.Text type="secondary">本条来自已解析资格表，当前未提供 Excel 内容预览，请<a href={api.sourceArchiveUrl(id)}>下载采购压缩包</a>核对资格表原件。</Typography.Text>}</div>
+            : <Typography.Text type="secondary">本条来自已解析工作表，当前未提供 Excel 内容预览，请<a href={api.sourceArchiveUrl(id)}>下载采购压缩包</a>核对工作表原件。</Typography.Text>}</div>
         <div><Typography.Title level={5}>2. 证明材料与人工核对</Typography.Title>
           {row.status === 'stale' && <Alert type="warning" showIcon message="材料或生成版本已变化，请重新核对关联" style={{ marginBottom: 12 }} />}
           <Typography.Paragraph type="secondary">以下是本包已选资料，并不表示已满足这条要求。请选择真正支持本条要求的材料。</Typography.Paragraph>

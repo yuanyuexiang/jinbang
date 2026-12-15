@@ -7,20 +7,23 @@ import tempfile
 from datetime import date, datetime, timezone
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from docx import Document
 from jb_kb import attachments, repo
-from jb_kb.models import CompanyProfile
+from jb_kb.models import CompanyProfile, bid_profile_data
 from jb_kb.selection import approved_profile
 from jb_parser.trm import TRM, PackageTRM
 from jb_store import Task
 from jb_store import projects as pm
 from pydantic import BaseModel, ConfigDict, Field
 
+from .commercial import Commercial, pending, score_items, validate_evidence
+
 STATS = ('staff_total', 'staff_technical', 'senior_engineers', 'engineers',
          'assistant_engineers', 'technicians', 'staff_as_of', 'staff_source')
 REGISTRATION = ('主管部门', '批准部门', '批准文号')
-TITLES = {'authorization': '本次授权', 'relationship': '国网人员关系确认',
+TITLES = {'commercial': '本包声明与证明', 'authorization': '本次授权', 'relationship': '国网人员关系确认',
           'team': '本次项目团队', 'statistics': '企业人员统计',
           'registration': '企业基本情况核对', 'performance': '历史业绩合同日期',
           'system': '系统引用与生成修复',
@@ -29,8 +32,10 @@ TITLES = {'authorization': '本次授权', 'relationship': '国网人员关系�
 
 class Authorization(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    person_id: str
-    title: str = Field(min_length=1, max_length=200)
+    mode: Literal['legal', 'agent'] = 'agent'
+    legal_attachments: list[str] = Field(default_factory=list)
+    person_id: str = ''
+    title: str = Field(default='', max_length=200)
     identity_attachments: list[str] = Field(default_factory=list)
 
 
@@ -57,7 +62,9 @@ def group_for(message: str) -> str:
         return 'system'
     if any(w in message for w in ('人员关系', '关系说明')):
         return 'relationship'
-    if '被授权人' in message:
+    if any(w in message for w in ('偏差核对', '同标同包', '三方约定', '更名', '纳税人', '商务评分', '股权截图')):
+        return 'commercial'
+    if '被授权人' in message or '法定代表人' in message:
         return 'authorization'
     if any(w in message for w in ('员工总数', '技术人员数', '工程师人数', '统计日期')):
         return 'statistics'
@@ -71,10 +78,19 @@ def group_for(message: str) -> str:
 
 
 def _basis(p, index, cp, kind, data):
-    from .workflow import fingerprint
+    from .workflow import fingerprint, material_selection
+    if kind == 'commercial':
+        return fingerprint({'trm': p.trm_confirmed or p.trm, 'index': index,
+                            'deadline': p.deadline, 'company': bid_profile_data(cp),
+                            'selection': material_selection(p, index, cp.name).model_dump()})
     ids = ([data.get('person_id')] if kind == 'authorization'
            else [x['person_id'] for x in data.get('members', [])])
     records = {x.id: x.model_dump() for x in cp.personnel if x.id in ids}
+    if kind == 'authorization':
+        records['legal_files'] = [x.model_dump() for x in cp.personnel if x.name == cp.legal_person]
+        records['legal'] = [cp.legal_person, cp.legal_person_title, cp.legal_person_id_no,
+                            cp.legal_person_age, cp.legal_person_gender, cp.address,
+                            [c.model_dump() for c in cp.certificates if c.cert_type == '身份证明']]
     return fingerprint({'trm': p.trm_confirmed or p.trm, 'index': index, 'company': cp.name,
                         'deadline': p.deadline, 'people': records, 'ids': ids})
 
@@ -85,7 +101,7 @@ def fact_state(p, index, cp):
                    'stale': bool(saved.get(kind) and (
                        (kind == 'team' and not saved[kind]['data'].get('members')) or
                        saved[kind]['basis'] != _basis(p, index, cp, kind, saved[kind]['data'])))}
-            for kind in ('authorization', 'team')}
+            for kind in ('authorization', 'team', 'commercial')}
 
 
 def apply_facts(p, index, cp):
@@ -93,21 +109,28 @@ def apply_facts(p, index, cp):
     full = cp
     states = fact_state(p, index, full)
     result = cp.model_copy(deep=True)
-    context = {'personnel_candidates': [x.model_dump(exclude={'id_no'}) for x in full.personnel
+    context = {'deadline': p.deadline, 'commercial': {}, 'personnel_candidates': [x.model_dump(exclude={'id_no'}) for x in full.personnel
                                        if x.status == 'approved']}
     for kind, state in states.items():
         saved = state['confirmation']
         if not saved or state['stale']:
-            if saved and kind == 'authorization':
+            if kind == 'authorization':
                 result.authorized_rep = result.authorized_rep_title = ''
             continue
         data = saved['data']
         people = {x.id: x for x in full.personnel if x.status == 'approved'}
-        if kind == 'authorization':
+        if kind == 'commercial':
+            context[kind] = data
+        elif kind == 'authorization' and data.get('mode') == 'legal':
+            result.authorized_rep = result.authorized_rep_title = ''
+            context[kind] = {'mode': 'legal', 'name': cp.legal_person,
+                             'legal_attachments': data['legal_attachments'], 'attachments': []}
+        elif kind == 'authorization':
             person = people.get(data['person_id'])
             if person:
                 result.authorized_rep, result.authorized_rep_title = person.name, data['title']
-                context[kind] = {'name': person.name, 'title': data['title'],
+                context[kind] = {'mode': 'agent', 'legal_attachments': data.get('legal_attachments', []),
+                                 'name': person.name, 'title': data['title'],
                                  'attachments': data.get('identity_attachments', [])}
         else:
             members = []
@@ -127,18 +150,39 @@ def ensure_idle(s, p):
 
 
 def save_facts(s, p, index, cp, kind, data, actor):
-    if kind not in ('authorization', 'team'):
+    if kind not in ('authorization', 'team', 'commercial'):
         raise ValueError('不支持的本次投标任务')
     ensure_idle(s, p)
-    validated = (Authorization if kind == 'authorization' else Team).model_validate(data).model_dump()
+    schema = {'authorization': Authorization, 'team': Team, 'commercial': Commercial}[kind]
+    validated = schema.model_validate(data).model_dump()
+    if kind == 'commercial':
+        from .workflow import material_selection
+        trm = TRM.model_validate(p.trm_confirmed or p.trm)
+        if p.deadline:
+            trm.key_terms.bid_deadline = p.deadline
+        validate_evidence(validated, cp, material_selection(p, index, cp.name),
+                          {a.id for a in attachments.list_attachments(s, cp.name)},
+                          trm, trm.packages[index])
+    if kind == 'authorization' and validated['mode'] == 'legal':
+        if not cp.legal_person:
+            raise ValueError('请先填写企业法定代表人')
+        if validated['person_id'] or validated['title'] or validated['identity_attachments']:
+            raise ValueError('本人响应不能同时指定代理人')
+    elif kind == 'authorization' and not validated['title'].strip():
+        raise ValueError('请填写被授权人职务')
     people = {x.id: x for x in cp.personnel if x.status == 'approved'}
-    ids = ([validated['person_id']] if kind == 'authorization'
-           else [x['person_id'] for x in validated['members']])
+    ids = ([validated['person_id']] if validated.get('mode') == 'agent'
+           else [x['person_id'] for x in validated.get('members', [])])
     if len(ids) != len(set(ids)) or any(x not in people for x in ids):
         raise ValueError('人员必须属于本企业且已审核，不允许重复选择')
     if kind == 'authorization':
-        person = people[validated['person_id']]
+        person = people.get(validated['person_id'])
+        legal = {a for c in cp.certificates if c.status == 'approved' and c.cert_type == '身份证明'
+                 and c.name == cp.legal_person for a in c.attachments}
+        legal.update(a for x in people.values() if x.name == cp.legal_person for a in x.attachments)
         owned = {a.id for a in attachments.list_attachments(s, cp.name)}
+        if set(validated['legal_attachments']) - (legal & owned):
+            raise ValueError('法人身份证明须属于本企业已审核的同名人员或同名身份证明')
         if any(key not in person.attachments or key not in owned for key in validated['identity_attachments']):
             raise ValueError('身份证明附件必须属于所选人员及本企业')
     if kind == 'team':
@@ -277,7 +321,7 @@ def state(s, p, index, cp):
     perfs = [x for x in approved.performances if not x.signed_date
              and (selection.performances is None or x.id in selection.performances)]
     relationship = relationship_state(p, index, cp.name)
-    for key in ('authorization', 'team'):
+    for key in ('authorization', 'team', 'commercial'):
         current = facts[key]
         valid = current['confirmation'] and not current['stale']
         groups[key]['complete'] = bool(valid)
@@ -298,6 +342,10 @@ def state(s, p, index, cp):
     groups['statistics']['status'] = '已录入，待核对口径' if not missing_stats else '统计字段待核对'
     missing_registration = [label for label in REGISTRATION if not cp.registration.get(label) or not (
         cp.registration[label].value or cp.registration[label].not_applicable and cp.registration[label].reason)]
+    trm = TRM.model_validate(p.trm_confirmed or p.trm)
+    formats = '\n'.join(block.title + '\n' + '\n'.join(block.paragraphs) for block in trm.format_blocks)
+    if '是否控股' in formats or '股权关系' in formats:
+        missing_registration.extend(x.name + '的控股情况' for x in cp.shareholders if x.controlling is None)
     groups['registration']['status'] = '登记与股权待核对' if missing_registration or not cp.shareholders else '已录入，待原件核对'
     groups['registration']['current_notes'] = missing_registration + ([] if cp.shareholders else ['股东出资明细尚未录入'])
     groups['performance']['status'] = f'{len(perfs)}项历史合同日期待核对' if perfs else '所选业绩日期已录入'
@@ -311,7 +359,7 @@ def state(s, p, index, cp):
     groups['other']['status'] = '系统生成核查，不等同于缺少企业资料'
     groups['system']['status'] = '系统需重试或核查，不要求补交企业资料'
     from .readiness import readiness
-    trm = TRM.model_validate(p.trm_confirmed or p.trm)
+    business_items = score_items(trm, trm.packages[index])
     registration_requirements = [
         {'title': block.title, 'text': '\n'.join(block.paragraphs)}
         for block in trm.format_blocks
@@ -320,7 +368,12 @@ def state(s, p, index, cp):
     active_suggestion = pm.active_task_id(s, p.id, ("suggest",))
     ready = readiness(p, index, cp)
     required = {item['task'] for item in ready['confirmations']}
-    formats = '\n'.join(block.title + '\n' + '\n'.join(block.paragraphs) for block in trm.format_blocks)
+    commercial = groups['commercial']
+    commercial['current_notes'] = pending(formats, facts['commercial']['confirmation']['data']
+        if commercial['complete'] else {}, business_items)
+    if commercial['current_notes']:
+        commercial['complete'] = False
+        commercial['status'] = '待核对本包声明或证明' if not facts['commercial']['stale'] else '资料有变化，需重新确认'
     if re.search('授权委托书|授权书|委托代理人', formats):
         required.add('authorization')
     if relationship['options'] or '与国家电网公司系统人员关系说明' in formats:
@@ -335,7 +388,8 @@ def state(s, p, index, cp):
         required.add('performance')
     for kind, group in groups.items():
         group['required'] = kind in required or bool(group['items'])
-    return {'active_suggestion': active_suggestion,
+    return {'business_items': business_items, 'financial_years': trm.financial_years,
+            'selected_certificates': selection.certificates, 'active_suggestion': active_suggestion,
             'registration_requirements': registration_requirements,
             'readiness': ready, 'revision': revision, 'profile': cp.model_dump(), 'facts': facts,
             'tasks': [v for k, v in groups.items() if k not in ('other', 'system') or v['items']],
@@ -356,7 +410,7 @@ def save(s, p, index, cp, kind, payload, actor):
     if payload.get('revision') != inputs(s, p, cp.name)[2]:
         raise ValueError('资料已被更新，请刷新任务后重新核对，避免覆盖他人的修改')
     data = payload.get('data', {})
-    if kind in ('authorization', 'team'):
+    if kind in ('authorization', 'team', 'commercial'):
         save_facts(s, p, index, cp, kind, data, actor)
     else:
         save_company_task(s, cp, kind, data)

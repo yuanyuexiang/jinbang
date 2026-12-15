@@ -119,6 +119,27 @@ def apply_master(doc, ctx):
     for p, number in options:
         if number != selected:
             p._p.getparent().remove(p._p)
+    if (table is not None and selected == "1" and
+            ctx.profile.bid_context.get('commercial', {}).get('omit_relation_table')):
+        title = table._tbl.getprevious()
+        if title is not None and '本企业员工与国家电网公司系统人员关系说明表' in ''.join(title.itertext()):
+            nodes = [title, table._tbl]
+            node = table._tbl.getnext()
+            while node is not None and node.tag.endswith('}p') and len(nodes) <= 10:
+                text = M.norm(''.join(t.text or '' for t in node.xpath('.//w:t')))
+                if re.fullmatch(r'（[一二三四五六七八九十]+）补充材料', text):
+                    for item in nodes:
+                        if item.xpath('./w:pPr/w:sectPr'):
+                            for child in list(item):
+                                if not child.tag.endswith('}pPr'):
+                                    item.remove(child)
+                        else:
+                            item.getparent().remove(item)
+                    return
+                if text and not re.match(r'^[1-6][.．、]', text):
+                    break
+                nodes.append(node)
+                node = node.getnext()
     if table is None or not _fill_table(table, ctx, state):
         if state["status"] == "exists" or table is not None:
             M.insert_paragraph_after(doc, heading._p, ctx.need(None, "人员关系表原文列格式及人员信息需核对"))

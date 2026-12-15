@@ -56,6 +56,7 @@ export default function CompanyFactsFields({ kind, form }: { kind: string; form:
           <Form.Item name={[name, 'amount_wan']} label="出资金额（万元）"><InputNumber min={0} /></Form.Item>
           <Form.Item name={[name, 'ratio']} label="出资比例（%）"><InputNumber min={0} max={100} /></Form.Item>
         </Space>
+        <Form.Item name={[name, 'controlling']} label="是否控股（逐股东核实）"><Radio.Group options={[{label:'是',value:true},{label:'否',value:false},{label:'待核对',value:null}]} /></Form.Item>
         <Form.Item name={[name, 'source']} label="资料出处及页码" rules={[{ required: true }]}><Input /></Form.Item>
         <Button onClick={() => remove(name)}>移除此行</Button>
       </div>)}

@@ -56,7 +56,7 @@ def test_generate_docs(tmp_path):
         FormatBlock(title="投标函", paragraphs=["致：招标人", "1.我方已仔细研究了招标编号：    ，项目名称：   ，分标名称：   ，包名称：   招标文件的全部内容。"]),
         FormatBlock(title="法定代表人（单位负责人）授权委托书", paragraphs=["_____________（投标人名称）为中华人民共和国合法企业，法定地址：。", "________（营业执照法定代表人（单位负责人））特授权__________代表我方全权办理XX（招标编号）（分标编号及名称）（包号）（包名称）项目。"]),
     ])
-    pkg = PackageTRM(sub_no="分标1", sub_name="综合网管", pkg_no="包1", project_name="测试项目", spec_docs=[_spec()])
+    pkg = PackageTRM(sub_no="分标1", sub_name="综合网管", pkg_no="包1", pkg_name="包1", project_name="测试项目", spec_docs=[_spec()])
     prof = CompanyProfile(name="测试企业", credit_code="9100X", address="南京市", legal_person="张三",
                           authorized_rep="李四", authorized_rep_title="经理",
                           performances=[Performance(project="项目A", evidence=["合同", "发票"], signed_date="2025-01-01")],

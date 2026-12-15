@@ -100,6 +100,7 @@ def _spec(spec_id="9999-500000001-00001"):
 
 def _profile():
     return CompanyProfile(
+        bid_context={'commercial': {'business_deviation':'无偏差', 'technical_deviation':'无偏差'}},
         name="测试企业", credit_code="9100X", address="南京市", legal_person="张三", founded="2010-01-01",
         authorized_rep="李四", authorized_rep_title="经理", senior_engineers=3, staff_total=80,
         certificates=[Certificate(name="质量管理体系认证证书", cert_type="体系认证", number="Q-001", issuer="认证中心",
@@ -116,7 +117,7 @@ def _profile():
 
 def _trm_pkg():
     trm = TRM(batch_name="测试批次", batch_no="T-2026-01")
-    pkg = PackageTRM(sub_no="分标1", sub_name="综合网管", pkg_no="包1", project_name="测试项目",
+    pkg = PackageTRM(sub_no="分标1", sub_name="综合网管", pkg_no="包1", pkg_name="包1", project_name="测试项目",
                      spec_docs=[_spec(), _spec("9999-500000001-00002")])
     return trm, pkg
 
@@ -232,7 +233,8 @@ def test_procurement_deviation_fills_original_table():
         ['', '', '', '', ''],
         ['投标人声明：除本表列明偏差外接受其余技术条件', '', '', '', ''],
     ])
-    _fill_deviation(doc, [])
+    from jb_docgen.builder import GenContext
+    _fill_deviation(doc, [], GenContext(TRM(), PackageTRM(), _profile()))
     assert len(doc.tables) == 1
     assert [c.text for c in table.rows[1].cells] == ['1', '/', '/', '/', '无偏差']
     assert '投标人声明' in table.rows[2].cells[0].text

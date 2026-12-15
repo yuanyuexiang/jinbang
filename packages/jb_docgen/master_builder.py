@@ -14,8 +14,6 @@ from __future__ import annotations
 import copy
 import os
 import re
-from decimal import ROUND_HALF_UP, Decimal
-from typing import Optional
 
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -23,6 +21,7 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 from jb_kb.selection import certificate_validity
 
+from . import commercial_document as forms
 from . import master as M
 from .builder import (
     GenContext,
@@ -31,8 +30,12 @@ from .builder import (
     iter_markdown,
     narrative_reference,
 )
-from .evidence import certificates_for, insert_credit
+from .commercial import deviation
+from .cover import shared
+from .evidence import certificates_for, general_certificates, insert_credit
 from .evidence import insert_scans as _insert_scans
+from .financials import fill as _fill_financials
+from .financials import reports
 from .placeholders import todo
 from .techparams import TechParamResult, deviation_rows, fill_spec
 from .techparams import star_text as _star
@@ -68,7 +71,7 @@ def _labels(ctx: GenContext) -> dict[str, str]:
         "招标编号": b.batch_no, "采购编号": b.batch_no,
         "项目单位": p.project_unit,
         "分标编号": p.sub_no, "分标": p.sub_no, "分标名称": p.sub_name, "货物类别": p.sub_name,
-        "包号": p.pkg_no, "包名称": p.demand_details.get("包名称") or p.pkg_no,
+        "包号": p.pkg_no, "包名称": p.pkg_name or p.demand_details.get("包名称"),
         "分包编号": p.pkg_no, "分包": p.pkg_no,
         "员工总人数": _s(k.staff_total), "统一社会信用代码": k.credit_code,
     }
@@ -104,6 +107,7 @@ def _cover(ctx: GenContext, kind: str) -> list[tuple[str, bool]]:
         (f"分标编号：{p.sub_no}".strip(), False),
         (f"分标名称：{p.sub_name}".strip(), False),
         (f"包号：{p.pkg_no}", False),
+        (f"包名称：{ctx.need(p.pkg_name or p.demand_details.get('包名称'), '包名称')}", False),
         (f"投标人：{ctx.need(ctx.profile.name, '投标人名称')}（盖单位章）", False),
         ("法定代表人（单位负责人）或其授权代表人：　　　　（签字）", False),
         ("日期：　　　　年　　月　　日", False),
@@ -131,7 +135,7 @@ def _fill_basic_info(doc, ctx: GenContext) -> None:
         "高级工程师": ctx.need(_s(k.senior_engineers), "企业高级工程师人数"),
         "工程师": ctx.need(_s(k.engineers), "企业工程师人数"),
         "注册资金（万元）": cap,
-        "企业资质等级": '；'.join(f'{c.name}：{c.level}' for c in k.certificates
+        "企业资质等级": '；'.join(f'{c.name}：{c.level}' for c in general_certificates(k)
                                 if '资质' in c.name and c.level),
         "助理工程师": _s(k.assistant_engineers), "技术员": _s(k.technicians),
         **{label: (f'不适用（{value.reason}）' if value.not_applicable and value.reason
@@ -141,6 +145,7 @@ def _fill_basic_info(doc, ctx: GenContext) -> None:
         # 下列三项沿用表后"未核实字段"的集中标记，其余映射字段缺失时在格内写【待补充】。
         missing=lambda label: None if label in ('企业资质等级', '助理工程师', '技术员')
         else todo(f"企业基本情况表：{label}"))
+    forms.officers(t, ctx)
     if any(getattr(k, field) is not None for field in ('staff_total', 'staff_technical', 'senior_engineers', 'engineers')):
         M.insert_paragraph_after(doc, t._tbl,
                                  '人员统计日期：' + (k.staff_as_of or todo('企业人员统计日期'))
@@ -159,85 +164,13 @@ def _fill_basic_info(doc, ctx: GenContext) -> None:
     if owners is not None and M.data_rows(owners):
         if k.shareholders:
             M.fill_by_header(owners, [{'name': x.name, 'amount': _wan(x.amount_wan) or todo(f'{x.name}出资金额'),
-                                      'ratio': f'{x.ratio:g}%' if x.ratio is not None else todo(f'{x.name}出资比例')}
+                                      'ratio': f'{x.ratio:g}%' if x.ratio is not None else todo(f'{x.name}出资比例'),
+                                      'control': {True:'是', False:'否'}.get(x.controlling, todo(f'{x.name}股东是否控股'))}
                                      for x in k.shareholders],
-                             [('股东或上级管理单位名称', 'name'), ('出资金额', 'amount'), ('出资比例', 'ratio')])
+                             [('股东或上级管理单位名称', 'name'), ('出资金额', 'amount'), ('出资比例', 'ratio'), ('是否控股', 'control')])
         else:
             M.insert_paragraph_after(doc, owners._tbl, todo('股东或上级管理单位名称、出资金额及出资比例'))
-        reference = (k.bid_context.get('commercial_evidence', {}).get('shareholders')
-                     or k.shareholder_attachments)
-        if reference:
-            _insert_scans(ctx, doc, owners._tbl, reference, '股东信息查询截图')
-
-
-def _fill_financials(doc, ctx: GenContext) -> Optional[Table]:
-    t = M.find_table(doc, ["财务指标"], min_hits=1)
-    fins = sorted(ctx.profile.financials, key=lambda f: f.year, reverse=True)
-    if t is None or not fins:
-        return t
-    cols = M.cells_by_grid(t.rows[0])
-    year_cols = [c for c, cell in sorted(cols.items()) if re.fullmatch(r"X+年?|\d{4}年?", M.norm(cell.text))]
-    pairs = list(zip(year_cols, fins))
-    for col, f in pairs:
-        M.set_cell_text(cols[col], f"{f.year.rstrip('年')}年" + ("（比较数）" if f.report_kind == "comparative" else ""))
-    cap = ctx.profile.registered_capital_wan
-    def percentage(numerator, denominator):
-        if numerator is None or denominator in (None, 0):
-            return None
-        value = Decimal(str(numerator)) / Decimal(str(denominator)) * 100
-        return f"{value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}%"
-
-    def amount(value):
-        if value is None:
-            return ""
-        number = Decimal(str(value)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-        return f"{int(number) if number == number.to_integral() else number}万元"
-
-    getters = [
-        ("资产负债率", lambda f: percentage(f.liability_wan, f.asset_wan)
-         if f.liability_wan is not None and f.asset_wan is not None else f.liability_ratio),
-        ("流动比率", lambda f: percentage(f.current_asset_wan, f.current_liability_wan)),
-        ("速动比率", lambda f: percentage(
-            Decimal(str(f.current_asset_wan)) - Decimal(str(f.inventory_wan))
-            if f.current_asset_wan is not None and f.inventory_wan is not None else None,
-            f.current_liability_wan)),
-        ("营业利润率", lambda f: percentage(f.operating_profit_wan, f.revenue_wan)),
-        ("净资产收益率", lambda f: percentage(f.net_profit_wan, f.average_equity_wan)),
-        ("资产总额", lambda f: amount(f.asset_wan)),
-        ("负债总额", lambda f: amount(f.liability_wan)),
-        ("流动资产", lambda f: amount(f.current_asset_wan)),
-        ("流动负债", lambda f: amount(f.current_liability_wan)),
-        ("平均所有者权益", lambda f: amount(f.average_equity_wan)),
-        ("营业利润", lambda f: amount(f.operating_profit_wan)),
-        ("营业收入", lambda f: amount(f.revenue_wan)),
-        ("净利润", lambda f: amount(f.net_profit_wan)),
-        ("注册资本", lambda f: amount(cap)),
-    ]
-    average_col = next((c for c, cell in cols.items() if M.norm(cell.text) == "平均"), None)
-    for row in t.rows[1:]:
-        cells = M.distinct_cells(row)
-        name = M.norm(cells[1].text if len(cells) > 1 else cells[0].text)
-        getter = next((g for kw, g in getters if name.startswith(kw)), None)
-        if getter is None:
-            continue
-        grid = M.cells_by_grid(row)
-        for col, f in pairs:
-            cell = grid.get(col)
-            v = getter(f)
-            if cell is not None and not cell.text.strip():
-                M.set_cell_text(cell, str(v) if v not in (None, "")
-                                else ctx.need(None, f"{f.year}年度财务指标{name}"))
-        average = grid.get(average_col)
-        if average is not None and not average.text.strip():
-            values = [getter(f) for _, f in pairs]
-            if len(pairs) == len(year_cols) and values and all(v not in (None, "") for v in values):
-                numbers = [Decimal(str(v).removesuffix('万元').removesuffix('%')) for v in values]
-                value = (sum(numbers) / len(numbers)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-                suffix = '%' if str(values[0]).endswith('%') else ''
-                M.set_cell_text(average, f'{value}{suffix}')
-            else:
-                M.set_cell_text(average, ctx.need(None, f"财务指标{name}完整年度数据及平均值"))
-    return t
+        forms.equity(doc, owners, ctx)
 
 
 def _cert_section(ctx: GenContext, doc, anchor_el, title: str, certs: list):
@@ -251,10 +184,25 @@ def _cert_section(ctx: GenContext, doc, anchor_el, title: str, certs: list):
     return last
 
 
+def _major_heading(paragraph, text):
+    if re.match(r'^（[一二三四五六七八九十]+）(?:法定代表人|商务偏差表|技术偏差表|专项响应文件|基本资料|'
+                r'资质证书|财务状况|股权关系|相关承诺函件|补充材料|项目团队情况)', text):
+        M.mark_heading(paragraph, 1)
+        return True
+    if text in ('基本资料', '相关承诺函件'):
+        M.mark_heading(paragraph, 1)
+        return True
+    return False
+
+
 def _commercial_headings(doc, format_blocks) -> None:
     """恢复长商务格式标题的层级；短标题抽取结果不能充当完整章节目录。"""
     titles = {M.norm(block.title) for block in format_blocks}
     topics = (
+        '法定代表人身份证明', 'ISO系列认证证书', '安全生产许可证', '建筑业企业资质证书',
+        '其他资格证书', '特定关系公司响应合法性承诺函', '采购人、招标代理机构与响应供应商三方约定',
+        '供应商参与国家电网有限公司投标行为“十不准”承诺书', '小规模纳税人官方证明材料',
+        '已标价的工程量清单或预算或报价明细表', '公章对响应专用章授权书',
         '法定代表人（单位负责人）授权委托书', '商务偏差表', '响应保证保险格式',
         '响应保证金', '响应保证金银行保函格式', '汇款凭证', '银行基本账户证明扫描件',
         '响应供应商与国家电网公司系统人员关系说明', '响应供应商基本情况表',
@@ -265,7 +213,16 @@ def _commercial_headings(doc, format_blocks) -> None:
         'XX年财务信息审核结果凭证单', '公章对投标专用章授权书',
     )
     for paragraph in doc.paragraphs:
+        # 章名后的条件和填报说明保留在正文，避免整段说明被收进目录域。
+        match = re.match(r'^((?:（一）法定代表人.*授权委托书|2[.．]联合体协议书|'
+                         r'3[.．]企业名称变更|4[.．]小规模纳税人官方证明材料))'
+                         r'(（(?:如|若).+)$', paragraph.text.strip())
+        if match and len(match[2]) > 30 and M.fill_paragraph(
+                paragraph, [(re.compile(re.escape(match[2])), '')]):
+            M.insert_paragraph_after(doc, paragraph._p, match[2])
         text = M.norm(paragraph.text)
+        if _major_heading(paragraph, text):
+            continue
         match = re.match(r'^(\d+(?:\.\d+)*)[.．、]?\s*(.+)$', text)
         title = match[2] if match else text
         # 只匹配明确的格式名称，不能把保险条款、填表说明等编号正文提升为标题。
@@ -290,13 +247,15 @@ def build_commercial(ctx: GenContext, master_path: str, out_path: str) -> bool:
     M.remove_guidance(doc)
     from .optional_sections import apply_optional_sections
     apply_optional_sections(doc, ctx)
+    forms.authorization(doc, ctx)
+    forms.letters(doc, ctx)
     _commercial_headings(doc, ctx.trm.format_blocks)
     M.fill_all(doc, _subs(ctx))
     _fill_basic_info(doc, ctx)
 
     t = M.find_table(doc, ["条目号", "条款", "偏差说明"])
     if t is not None:
-        M.fill_by_header(t, [{"item": "/", "req": "/", "resp": "/", "note": "无偏差"}],
+        M.fill_by_header(t, [{"item": "/", "req": "/", "resp": "/", "note": deviation(ctx, "business")}],
                          [("条目", "item"), ("招标文件条款|采购文件条款", "req"),
                           ("投标文件条款|应答文件条款|响应文件条款", "resp"),
                           ("偏差说明", "note")])
@@ -308,13 +267,19 @@ def build_commercial(ctx: GenContext, master_path: str, out_path: str) -> bool:
     if fin_tbl is not None:
         last = fin_tbl._tbl
         if k.financials:
-            for f in sorted(k.financials, key=lambda x: x.year, reverse=True):
-                last = M.insert_heading_after(doc, last, f"{f.year.rstrip('年')}年度比较数据（非独立审计）" if f.report_kind == "comparative" else f"审计报告{f.year.rstrip('年')}年度", level=3)._p
+            for n, (year, f, na) in enumerate(reports(ctx.trm, k), 1):
+                if na:
+                    continue
+                if not f:
+                    last = M.insert_paragraph_after(doc, last, todo(f"{year}年度审计报告缺失或重复"))._p
+                    continue
+                last = M.insert_heading_after(doc, last, f"{n}. {year}年度比较数据（非独立审计）" if f.report_kind == "comparative" else f"{n}. 审计报告{year}年度", level=2)._p
                 ids = reference.get('financial_' + f.year.rstrip('年'), f.attachments)
                 last = _insert_scans(ctx, doc, last, ids, f"{f.year}年度审计报告")
         else:
             M.insert_paragraph_after(doc, last, todo("近三年财务审计报告"))
 
+    has_tables = forms.qualifications(doc, ctx)
     biz = certificates_for(k, "business")
     tax = certificates_for(k, "tax")
     system = certificates_for(k, "system")
@@ -328,7 +293,7 @@ def build_commercial(ctx: GenContext, master_path: str, out_path: str) -> bool:
         _insert_scans(ctx, doc, p._p, reference.get('tax_license',
                       [a for c in tax for a in c.attachments]), "税务登记证明")
     p = M.find_paragraph(doc, r"^(6\.1|\d\.\d)?符合.*资格要求的证明文件", max_len=60)
-    if p is not None:
+    if p is not None and not has_tables:
         if 'qualification' in reference:
             _insert_scans(ctx, doc, p._p, reference['qualification'], '企业资质与认证证明')
         else:
@@ -362,16 +327,19 @@ def build_commercial(ctx: GenContext, master_path: str, out_path: str) -> bool:
                         node.getparent().remove(node)
                 node = following
         _insert_scans(ctx, doc, p._p, bank_ids, "银行基本账户证明")
+    forms.supplements(doc, ctx)
     for key, pattern, title in (
         ('scoring', r'商务评分标准.*支撑材料', '商务评分支撑材料'),
         ('name_change', r'企业名称变更', '企业名称变更证明'),
     ):
         anchor = M.find_paragraph(doc, pattern, max_len=400)
-        ids = reference.get(key) or (k.name_change_attachments if key == 'name_change' else [])
+        ids = reference.get(key) if not k.bid_context.get('commercial') else []
+        if key == 'name_change' and 'commercial' not in k.bid_context and not ids:
+            ids = k.name_change_attachments
         if anchor is not None and ids:
             _insert_scans(ctx, doc, anchor._p, ids, title)
 
-    if not M.has_cover(doc):
+    if not M.has_cover(doc) and not shared(doc, master_path, ctx, "商务文件"):
         M.prepend_cover(doc, _cover(ctx, "商务文件"))
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     doc.save(out_path)
@@ -430,10 +398,10 @@ def _fill_params(doc, ctx: GenContext, results: list[TechParamResult]):
     return last
 
 
-def _fill_deviation(doc, results: list[TechParamResult]) -> None:
+def _fill_deviation(doc, results: list[TechParamResult], ctx: GenContext) -> None:
     rows = [x for r in results for x in deviation_rows(r)]
     recs = [{"clause": x["对应条款"], "req": x["招标文件要求"], "resp": x["投标响应"], "note": x["偏差说明"]} for x in rows] \
-        or [{"clause": "/", "req": "/", "resp": "/", "note": "无偏差"}]
+        or [{"clause": "/", "req": "/", "resp": "/", "note": deviation(ctx, "technical")}]
     colmap = [("偏差事项|对应条款|条目号", "clause"),
               ("招标文件条款|采购文件条款|要求", "req"),
               ("投标文件条款|应答文件条款|响应文件条款|响应", "resp"),
@@ -613,7 +581,7 @@ def _fill_personnel(doc, ctx: GenContext) -> None:
 
 def _fill_certs(doc, ctx: GenContext) -> None:
     k = ctx.profile
-    certs = [c for c in k.certificates if c.cert_type == "体系认证"] or list(k.certificates)
+    certs = certificates_for(k, "system") or general_certificates(k)
     t = M.find_table(doc, ["信息事项", "认证机构", "证书编号", "认证事项"])
     if t is None:
         anchor = M.find_paragraph(doc, r"^\d+[.．、]\s*履约能力及质量保证措施")
@@ -633,7 +601,7 @@ def _fill_certs(doc, ctx: GenContext) -> None:
             M.insert_paragraph_after(doc, table._tbl, "相关企业资质及认证证明见商务文件对应资质证明章节。")
         return
     recs = [{"name": c.name, "issuer": c.issuer or todo(f"{c.name}认证机构"), "number": c.number or todo(f"{c.name}证书编号"),
-             "scope": None, "valid": certificate_validity(c).removeprefix("有效期至 ") or todo(f"{c.name}有效期"), "level": c.level or None} for c in certs]
+             "scope": c.scope or None, "valid": certificate_validity(c).removeprefix("有效期至 ") or todo(f"{c.name}有效期"), "level": c.level or None} for c in certs]
     colmap = [("范围", "scope"), ("信息事项|证书名称|名称|认证事项", "name"), ("机构|发证", "issuer"), ("编号", "number"),
               ("有效期", "valid"), ("等级", "level")]
     if not recs:
@@ -710,8 +678,10 @@ def _insert_drafts(doc, ctx: GenContext) -> None:
 def _technical_headings(doc) -> None:
     """将母版中明确的技术章节标为标题，供目录及分页使用。"""
     topics = ("技术偏差表", "业绩文件", "项目团队情况", "对项目的理解", "工作规划描述",
-              "履约能力及质量保证措施", "服务承诺", "采购文件", "资质业绩凭证单", "其他")
+              "履约能力及质量保证措施", "服务承诺", "采购文件", "资质业绩凭证单", "工期响应表", "其他")
     for paragraph in doc.paragraphs:
+        if _major_heading(paragraph, M.norm(paragraph.text)):
+            continue
         match = re.match(r"^\d+[.．、]\s*(.*)", paragraph.text.strip())
         if match and match.group(1).startswith(topics):
             M.fill_paragraph(
@@ -749,9 +719,11 @@ def build_technical(ctx: GenContext, master_path: str, out_path: str) -> tuple[b
     M.prepare_composition(doc)
     M.remove_guidance(doc)
     _technical_headings(doc)
+    forms.letters(doc, ctx)
+    forms.supplements(doc, ctx)
     M.fill_all(doc, _subs(ctx))
     results = [fill_spec(sd, ctx.product) for sd in ctx.pkg.spec_docs]
-    _fill_deviation(doc, results)
+    _fill_deviation(doc, results, ctx)
     last = _fill_params(doc, ctx, results)
     dedicated = M.find_paragraph(doc, r"^\d+[.．、].*采购文件.*技术规范书.*其他应提交")
     if dedicated is not None and last is dedicated._p:
@@ -764,7 +736,7 @@ def build_technical(ctx: GenContext, master_path: str, out_path: str) -> tuple[b
     _fill_certs(doc, ctx)
     _insert_drafts(doc, ctx)
     _insert_boilerplates(doc, ctx)
-    if not M.has_cover(doc):
+    if not M.has_cover(doc) and not shared(doc, master_path, ctx, "技术文件"):
         M.prepend_cover(doc, _cover(ctx, "技术文件"))
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     doc.save(out_path)

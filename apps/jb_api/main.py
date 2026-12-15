@@ -16,7 +16,7 @@ from typing import Optional
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from jb_docgen import workflow
+from jb_docgen import purchase_review, workflow
 from jb_kb import repo as kb_repo
 from jb_parser.trm import TRM
 from jb_store import Project, ProjectEvent, Task, init_db, session
@@ -73,7 +73,7 @@ def _project_out(p: Project) -> dict:
             "outcome": p.outcome, "outcome_cn": pm.OUTCOME_CN.get(p.outcome, p.outcome), "active": pm.is_active(p),
             "notes": p.notes, "pkg_nos": [k.get("pkg_no", "") for k in pkgs], "packages": len(pkgs),
             "results": {k: v for k, v in (p.results or {}).items()
-                        if k not in ('qualification_reports', 'requirement_links')}}
+                        if k not in ('qualification_reports', 'requirement_links', 'purchase_draft')}}
 
 
 def _get_project(s, project_id: str) -> Project:
@@ -116,12 +116,14 @@ async def create_project(file: UploadFile, background: BackgroundTasks):
 
 
 @app.post("/api/projects/{project_id}/reparse", status_code=202)
-def reparse_project(project_id: str, background: BackgroundTasks):
+def reparse_project(project_id: str, background: BackgroundTasks, revision: str = ""):
     """复用已上传原包重新解析；旧确认版留在事件记录，不沿用到新解析。"""
     with session() as s:
         p = s.scalar(select(Project).where(Project.id == project_id).with_for_update())
         if p is None:
             raise HTTPException(404, "项目不存在")
+        if revision and revision != purchase_review.revision(p):
+            raise HTTPException(409, "采购信息已变化，请重新预览")
         if not os.path.isfile(p.zip_path):
             raise HTTPException(409, "原始采购包不存在，请重新上传")
         if pm.active_task_id(s, project_id):
@@ -235,20 +237,29 @@ def get_trm(project_id: str, confirmed: bool = False):
         return data
 
 
-@app.put("/api/projects/{project_id}/trm")
-def confirm_trm(project_id: str, trm: dict):
-    """确认页提交：保存人工确认版 TRM（整体覆盖；Schema 校验）。"""
-    validated = TRM.model_validate(trm)
+@app.get("/api/projects/{project_id}/purchase-review")
+def purchase_editor(project_id: str, preview: bool = False):
     with session() as s:
-        p = s.get(Project, project_id)
+        p = _get_project(s, project_id)
+        if not (p.trm or p.trm_confirmed):
+            raise HTTPException(409, "请等待采购包解析完成")
+        try:
+            return purchase_review.preview(p) if preview else purchase_review.editor(p)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(409, "请检查原始采购包是否可读取") from exc
+
+
+@app.put("/api/projects/{project_id}/trm")
+def confirm_trm(project_id: str, trm: TRM, revision: str = "", draft: bool = False):
+    with session() as s:
+        p = s.scalar(select(Project).where(Project.id == project_id).with_for_update())
         if not p:
             raise HTTPException(404, "项目不存在")
-        p.trm_confirmed = validated.model_dump()
-        p.batch_name, p.batch_no = validated.batch_name, validated.batch_no
-        p.status = "confirmed"
-        pm.advance(p, "confirmed")
-        pm.log_event(s, project_id, "confirmed", "采购信息已核对并保存")
-    return {"ok": True}
+        try:
+            purchase_review.save(s, p, trm, revision, draft)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True, "revision": purchase_review.revision(p)}
 
 
 @app.get("/api/tasks/{task_id}")
@@ -461,6 +472,7 @@ def price_simulate(request: Request, my_price: float, peer_prices: list[float], 
 @app.get("/api/projects/{project_id}/submission-matrix")
 def submission_matrix(project_id: str, profile: str = "", pkg_index: int = 0):
     """递交矩阵：提交方式表 × 本包，标注系统已产出的文件。"""
+    from jb_docgen.commercial import submission_status
     with session() as s:
         p = s.get(Project, project_id)
         if not p or not (p.trm_confirmed or p.trm):
@@ -483,7 +495,7 @@ def submission_matrix(project_id: str, profile: str = "", pkg_index: int = 0):
         elif "技术" in sec and any("技术文件" in f for f in produced):
             gen = next(f for f in produced if "技术文件" in f)
         rows.append({"section": sec, "seq": it.seq, "item": it.item, "channels": it.channels, "port": it.port,
-                     "generated_file": gen, "status": "系统产出(含于文件)" if gen else ("工具内填报" if "价格" in sec else "人工挂载")})
+                     "generated_file": gen, "status": submission_status(it, gen)})
     return {"rows": rows}
 
 

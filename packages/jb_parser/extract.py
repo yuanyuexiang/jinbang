@@ -139,6 +139,10 @@ def extract_batch_info(doc, filename: str) -> tuple[str, str, str]:
     if explicit:
         no = explicit.group(1)
     term = "应答" if ("响应供应商" in text_head or ("应答人" in text_head and "投标人" not in text_head[:2000])) else "投标"
+    if not name:
+        project = re.search(r"(?m)^\s*项目名称[：:]\s*([^\n]{5,100})$", text_head[:450])
+        if project and "采购" in project[1]:
+            name = project[1].strip()
     return name, no, term
 
 
@@ -176,6 +180,10 @@ def extract_spec(path: str, relpath: str) -> Optional[SpecDoc]:
             sd.param_rows.append(SpecParamRow(
                 row=i, name=name, unit=unit, required=required,
                 star=required.startswith("★") or "★" in required[:4]))
+    if not sd.param_rows and sd.n_paragraphs <= 20:
+        lines = [re.sub(r"\s+", "", p.text) for p in doc.paragraphs if p.text.strip()]
+        sd.reference_only = any(re.search(r"技术规范(?:书)?详见采购文件|^详见采购文件[。.]?$", line)
+                                for line in lines)
     return sd
 
 
@@ -304,6 +312,7 @@ def apply_service_demand(pkg, rec: dict, trm=None) -> None:
     if trm is not None and not trm.batch_no:
         trm.batch_no = rec.get("采购编号(分标编号)", "")
     pkg.project_name = rec.get("招标项目标段名称", "") or rec.get("包名称（采购项目名称）", "") or rec.get("项目名称", "") or rec.get("包名称", "")
+    pkg.pkg_name = rec.get("包名称", "") or rec.get("包名称（采购项目名称）", "")
     pkg.project_unit = rec.get("项目单位", "")
     pkg.scope = rec.get("招标范围", "") or rec.get("项目概况", "") or rec.get("采购范围", "")
     pkg.budget_yuan = _f(rec.get("招标金额（元）", ""))
@@ -314,8 +323,20 @@ def apply_service_demand(pkg, rec: dict, trm=None) -> None:
         pkg.max_price = rec["最高限价（总）（万元）"] + "万元"
     d = _f(rec.get("标段工期（日）", ""))
     pkg.duration_days = int(d) if d is not None else None
+    if not pkg.duration_text and rec.get("计划工期（天）") not in (None, "", "/"):
+        pkg.duration_text = rec["计划工期（天）"]
+        days = re.fullmatch(r"(?:等于)?\s*(\d+)\s*天?", pkg.duration_text)
+        if days and d is None:
+            pkg.duration_days = int(days[1])
+    if not pkg.max_price:
+        parts = []
+        for kind in ("含税", "不含税"):
+            value = rec.get(f"最高限价（{kind}）（万元）")
+            if value and value != "/":
+                parts.append(f"{value}万元（{kind}）")
+        pkg.max_price = "，".join(parts)
     pkg.price_mode = rec.get("报价方式", "")
-    ac = rec.get("是否允许联合体", "")
+    ac = rec.get("是否允许联合体", "") or rec.get("是否接受联合体投标", "")
     pkg.allow_consortium = True if ac == "是" else (False if ac == "否" else None)
     sr = pkg.scoring_ref
     sr.price_method = rec.get("价格分计算方法", "") or rec.get("价格计算方法", "")
@@ -335,9 +356,9 @@ def apply_service_demand(pkg, rec: dict, trm=None) -> None:
         pkg.sub_no = rec.get("分标编号", "") or rec.get("采购编号(分标编号)", "")
     q = QualificationItem(
         sub_name=rec.get("分标名称", ""), pkg=pkg_no_of(rec),
-        performance_req=_slash(rec.get("企业业绩要求", "") or rec.get("专用资格要求", "")),
-        other_reqs={k: v for k, v in (("企业资质条件", _slash(rec.get("企业资质条件", ""))),
-                                     ("主要人员要求", _slash(rec.get("主要人员要求", ""))),
+        performance_req=_slash(rec.get("企业业绩要求", "") or rec.get("专用资格要求", "") or rec.get("业绩要求", "")),
+        other_reqs={k: v for k, v in (("企业资质条件", _slash(rec.get("企业资质条件", "") or rec.get("资质要求", ""))),
+                                     ("主要人员要求", _slash(rec.get("主要人员要求", "") or rec.get("人员要求", ""))),
                                      ("技术规范书ID", rec.get("技术规范书ID", "") or rec.get("技术规范ID号", ""))) if v})
     pkg.qualification.append(q)
 

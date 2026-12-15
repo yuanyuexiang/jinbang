@@ -193,7 +193,7 @@ export default function WorkbenchPage() {
         {gen && <Button disabled={running} onClick={() => setStep('review')}>查看已有文件</Button>}
         <Button type="primary" loading={running} disabled={selectionLocked || running || !profile || !readiness || !!preparationError || preparationLoading}
           onClick={() => readiness?.ready ? void run() : readiness?.blockers.length ? nav(href('trm')) : preparationAnchor.current?.scrollIntoView({ behavior: 'smooth' })}>
-          {readiness?.ready ? generationLabel : readiness?.blockers.length ? '核对采购信息' : '补充资料'}
+          {!profile ? '请先选择企业' : readiness?.ready ? generationLabel : readiness?.blockers.length ? '核对采购信息' : '补充资料'}
         </Button></Space>}>
         <div className="bid-file-grid">{['商务文件', '技术文件'].map((name, i) => <div className="bid-file-summary" key={name}>
           <Typography.Text strong>{name}</Typography.Text>
@@ -206,7 +206,7 @@ export default function WorkbenchPage() {
       </Card>
       {profile && <QualificationPanel key={`qualification:${id}:${profile}:${pkgIndex}`} disabled={running} />}
       {!!flow?.preflight?.length && <Alert showIcon type={flow.preflight.some(x => x.blocking) ? 'error' : 'warning'} message="采购文件有事项需要核对"
-        action={<Button onClick={() => nav(href('trm'))}>前往核对</Button>} description={<Collapse ghost size="small" items={[{ key: 'details', label: '查看原因', children: <ul>{flow.preflight.map((x, i) => <li key={i}>{purchaseWarningLabel(x.message)}</li>)}</ul> }]} />} />}
+        action={<Button onClick={() => nav(href('trm'))}>前往核对</Button>} description={<Collapse ghost size="small" defaultActiveKey={['details']} items={[{ key: 'details', label: '查看原因', children: <ul>{flow.preflight.map((x, i) => <li key={i}>{purchaseWarningLabel(x.message)} · {x.action}</li>)}</ul> }]} />} />}
       {gen && flow?.stale && !running && <Alert showIcon type="warning" message="本版标书已失效"
         description="请核对本包资料后更新标书。可在“检查并导出”中查看具体原因。" />}
       <div ref={preparationAnchor}>
@@ -218,7 +218,19 @@ export default function WorkbenchPage() {
         <Space>AI 起草技术方案<Switch aria-label="技术方案起草" disabled={running} checked={withDraft} onChange={setWithDraft} /></Space>
         {!!readiness?.warnings.length && <ul>{readiness.warnings.map((x, i) => <li key={i}>{x}</li>)}</ul>}
         <Button onClick={() => setRequirementsOpen(true)}>查看采购要求与证据</Button>
-        <Button disabled={running} onClick={async () => { setBusy(true); try { const result = await api.reparse(id); setTaskId(result.task_id); await refreshFlow() } catch (e) { message.error(errorMessage(e)) } finally { setBusy(false) } }}>重新解析原文件</Button>
+        <Button disabled={running} onClick={async () => {
+          setBusy(true)
+          try {
+            const preview = await api.reparsePreview(id)
+            Modal.confirm({ title:'核对重新解析的变化', width:680, okText:'归档并重解析', cancelText:'保留现状',
+              content:<><p>重新解析会归档现有确认版和草稿，完成后须重新核对。原人工修正不会自动覆盖新原件。</p>
+                <div style={{maxHeight:340,overflow:'auto'}}>{preview.changes.length ? preview.changes.map((c,i)=><p key={i}><strong>{c.label}</strong> {c.before} → {c.after}</p>) : '主要字段未发现差异'}</div></>,
+              onOk: async () => {
+                try { const result = await api.reparse(id,preview.revision); setTaskId(result.task_id); await refreshFlow() }
+                catch(e){message.error(errorMessage(e))}
+              } })
+          } catch (e) { message.error(errorMessage(e)) } finally { setBusy(false) }
+        }}>预览并重新解析原文件</Button>
       </Space> }]} />
       </>}
       {step === 'generate' && <Card title="生成标书">
@@ -364,8 +376,8 @@ export default function WorkbenchPage() {
             columns={[
               { title: '文件类别', dataIndex: 'section', width: 150 }, { title: '序号', dataIndex: 'seq', width: 60 }, { title: '提交材料', dataIndex: 'item' },
               { title: '提交渠道', dataIndex: 'channels', width: 180, render: (c: string[]) => c.map((x) => <Tag key={x}>{x}</Tag>) },
-              { title: '投标工具上传位置', dataIndex: 'port', width: 220 },
-              { title: '状态', dataIndex: 'status', width: 150, render: (s: string) => <Tag color={s.startsWith('系统') ? 'green' : s.startsWith('工具') ? 'blue' : 'orange'}>{s}</Tag> },
+              { title: '办理位置与要求', dataIndex: 'port', width: 220 },
+              { title: '状态', dataIndex: 'status', width: 150, render: (s: string) => <Tag color={s.startsWith('系统') ? 'blue' : s.startsWith('工具') ? 'blue' : 'orange'}>{s}</Tag> },
             ]} />
         </Card>
       )}

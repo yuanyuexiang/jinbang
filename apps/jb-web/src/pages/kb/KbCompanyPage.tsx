@@ -2,7 +2,7 @@ import { errorMessage } from '../../uiLabels'
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Badge, Breadcrumb, Button, Card, Form, Input, InputNumber, Popconfirm, Select, Space, Spin, Table, Tabs, Tag, Typography, Upload, message } from 'antd'
+import { Checkbox, Badge, Breadcrumb, Button, Card, Form, Input, InputNumber, Popconfirm, Select, Space, Spin, Table, Tabs, Tag, Typography, Upload, message } from 'antd'
 import { InboxOutlined } from '@ant-design/icons'
 import { api, fmtUtc, Attachment, CompanyProfile, ExpiryItem } from '../../api'
 import { KIND_SPECS } from './fields'
@@ -42,7 +42,7 @@ function MainTab({ company, profile }: { company: string; profile: CompanyProfil
     <Form.Item name={name} label={label} extra={origin(name)}><InputNumber style={{ width: '100%' }} /></Form.Item>
   )
   return (
-    <Form form={form} layout="vertical" onFinish={(v) => save.mutate(v)} onValuesChange={() => setEdited(true)}>
+    <Form form={form} layout="vertical" onFinish={(v) => save.mutate(v)} onValuesChange={values => { setEdited(true); if ("overview" in values) form.setFieldValue("overview_verified", false) }}>
       <Space wrap style={{ marginBottom: 16 }}>
         <Button disabled={save.isPending} onClick={() => {
           if (edited) { message.warning('请先保存手动修改，再补全企业资料'); return }
@@ -55,6 +55,8 @@ function MainTab({ company, profile }: { company: string; profile: CompanyProfil
         {text('credit_code', '统一社会信用代码')}
         {text('legal_person', '法定代表人')}
         {text('legal_person_id_no', '法定代表人身份证号')}
+        {text('legal_person_title', '法定代表人职务')}
+        {num('legal_person_age', '法定代表人年龄（本次核实）')}
         {text('legal_person_gender', '法定代表人性别')}
         {text('legal_person_since', '法定代表人任职起始日')}
         {text('sgcc_relationship', '国网人员关系历史资料（本次情况请在标书准备页核对）')}
@@ -71,6 +73,20 @@ function MainTab({ company, profile }: { company: string; profile: CompanyProfil
         {text('email', '电子邮箱')}
         {text('website', '网址')}
 
+        <div style={{gridColumn:'1 / -1'}}>
+          <Form.Item name="overview" label="单位概况"><Input.TextArea rows={4} /></Form.Item>
+          <Form.Item name="overview_verified" valuePropName="checked"><Checkbox>已核实此概况，可用于投标</Checkbox></Form.Item>
+          <Form.List name="officers">{(fields,{add,remove})=><>
+            <Typography.Title level={5}>单位行政和技术负责人</Typography.Title>
+            {fields.map(({key,name})=><Space key={key} wrap align="start">
+              {['姓名','职务及职称','年龄','专业'].map((label,i)=><Form.Item key={label} label={label} name={[name,['name','title','age','major'][i]]} rules={[{required:true}]}>
+                {i===2?<InputNumber min={0} max={150} precision={0}/>:<Input/>}
+              </Form.Item>)}
+              <Button onClick={()=>remove(name)}>移除</Button>
+            </Space>)}
+            <Button onClick={()=>add({})}>添加单位负责人</Button>
+          </>}</Form.List>
+        </div>
         <Form.Item name="business_scope" label="经营范围" extra={origin('business_scope')} style={{ gridColumn: '1 / -1' }}><Input.TextArea rows={3} /></Form.Item>
       </div>
       <Space>

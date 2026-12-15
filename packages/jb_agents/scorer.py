@@ -213,6 +213,8 @@ def _template(trm: TRM, pkg: PackageTRM, kind: str,
     模板库只按名称匹配，不按类别乱配——配错模板比没有模板更危险。"""
     name = pkg.scoring_ref.tech_template if kind == "tech" else pkg.scoring_ref.biz_template
     own = [t for t in trm.scoring_templates if t.kind == kind]
+    if pkg.scoring_ref.indexed:
+        return next((t for t in own if name and t.name == name), None)
     hit = next((t for t in own if not name or _name_match(name, t.name)), None) or (own[0] if own else None)
     if hit is not None and hit.items:
         return hit

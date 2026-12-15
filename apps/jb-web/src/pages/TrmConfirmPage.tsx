@@ -21,6 +21,13 @@ function KeyTermsForm({ kt, onChange }: { kt: KeyTerms; onChange: (k: KeyTerms) 
   const llm = (k: string) => kt.llm_filled.includes(k) ? <Tag color="purple">AI 提取，请核对</Tag> : null
   return (
     <Form layout="vertical" className="key-terms-form">
+      <Space wrap>
+        {kt.response_deadline && <Tag color="orange">平台确认响应 · {kt.response_deadline} 前</Tag>}
+        {kt.registration_deadline && <Tag color="orange">邮件登记 · {kt.registration_deadline} 前（倒推）</Tag>}
+        {kt.bid_deadline && <Tag color="blue">截止 · {kt.bid_deadline}</Tag>}
+      </Space>
+      {kt.sign_note && <Alert message={kt.sign_note} type="info" showIcon />}
+      {kt.submission_notes?.map(note => <Alert key={note} message={note} type="warning" showIcon />)}
       <Form.Item label={<>投标有效期（日）{llm('validity_days')}<Text type="secondary"> 条款 {kt.validity_clause}</Text></>}>
         <InputNumber value={kt.validity_days ?? undefined} onChange={(v) => set('validity_days', v ?? null)} min={1} />
         {kt.validity_days === null && <Tag color="orange" style={{ marginLeft: 8 }}>未识别</Tag>}
@@ -42,20 +49,26 @@ function KeyTermsForm({ kt, onChange }: { kt: KeyTerms; onChange: (k: KeyTerms) 
   )
 }
 
-function PackagePanel({ pkg, onChange }: { pkg: PackageTRM; onChange: (p: PackageTRM) => void }) {
+function PackagePanel({ pkg, index, onChange }: { pkg: PackageTRM; index: number; onChange: (p: PackageTRM) => void }) {
   const sr = pkg.scoring_ref
   return (
     <Space className="workspace-page" direction="vertical" style={{ width: '100%' }} size="middle">
+      <Form layout="vertical" component="div" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,230px),1fr))',gap:'0 16px'}}>
+        {([['sub_no','分标编号'],['sub_name','分标名称'],['pkg_no','包号'],['pkg_name','包名称'],['project_name','项目名称'],['project_unit','项目单位'],['max_price','最高限价及单位'],['price_mode','报价方式']] as const).map(([key,label]) =>
+          <Form.Item key={key} label={label} required={key === 'pkg_no' || key === 'sub_name'}>
+            <Input id={'purchase-'+index+'-'+key} aria-label={label} value={pkg[key] ?? ''} placeholder="未识别，可对照原件补录" onChange={e => onChange({...pkg,[key]:e.target.value})} />
+          </Form.Item>)}
+        <Form.Item label="预算（元）"><InputNumber style={{width:'100%'}} min={0} value={pkg.budget_yuan} placeholder="未知留空" onChange={v=>onChange({...pkg,budget_yuan:v})}/></Form.Item>
+        <Form.Item label="工期（日）" extra={pkg.duration_text && '原文 · '+pkg.duration_text}><InputNumber style={{width:'100%'}} min={0} precision={0} value={pkg.duration_days} placeholder="未知留空" onChange={v=>onChange({...pkg,duration_days:v})}/></Form.Item>
+        <Form.Item label="接受联合体"><Select value={pkg.allow_consortium === null ? 'unknown' : String(pkg.allow_consortium)} options={[{value:'unknown',label:'未识别'},{value:'true',label:'允许'},{value:'false',label:'不允许'}]} onChange={v=>onChange({...pkg,allow_consortium:v==='unknown'?null:v==='true'})}/></Form.Item>
+      </Form>
+      {pkg.identity_source && <Text type="secondary">识别依据 · {pkg.identity_source}</Text>}
+      {!!pkg.sources && <Collapse size="small" items={[{key:'paths',label:'原件路径与副本',children:Object.values(pkg.sources).flat().map(path=><div key={path}>{path}</div>)}]} />}
       <Descriptions size="small" bordered column={3}>
-        <Descriptions.Item label="项目名称" span={3}><Missing v={pkg.project_name} /></Descriptions.Item>
-        <Descriptions.Item label="项目单位"><Missing v={pkg.project_unit} /></Descriptions.Item>
-        <Descriptions.Item label="预算（元）"><Missing v={pkg.budget_yuan} /></Descriptions.Item>
-        <Descriptions.Item label="最高限价"><Missing v={pkg.max_price} /></Descriptions.Item>
-        <Descriptions.Item label="工期（日）"><Missing v={pkg.duration_days} /></Descriptions.Item>
-        <Descriptions.Item label="报价方式"><Missing v={pkg.price_mode} /></Descriptions.Item>
-        <Descriptions.Item label="联合体">{pkg.allow_consortium === null ? <Missing v={null} /> : pkg.allow_consortium ? '允许' : '不允许'}</Descriptions.Item>
+        {pkg.deposit_yuan != null && <Descriptions.Item label="本包保证金">{pkg.deposit_yuan} 元（形式以条款为准）</Descriptions.Item>}
+        {!!pkg.quote_rows && <Descriptions.Item label="报价明细">{pkg.quote_rows} 行 · 请逐项核对</Descriptions.Item>}
         <Descriptions.Item label="评审办法" span={3}>
-          {sr.price_method || '-'}（价格计算系数：{sr.benchmark_c ?? '未识别'}）｜商务 {sr.biz_template || '-'} {sr.weight_biz ?? '?'}%｜技术 {sr.tech_template || '-'} {sr.weight_tech ?? '?'}%｜价格 {sr.weight_price ?? '?'}%
+          {sr.price_method || '-'}{sr.weight_price === 100 ? ' · 价格 100%' : <>（价格计算系数：{sr.benchmark_c ?? '未识别'}）｜商务 {sr.biz_template || '-'} {sr.weight_biz ?? '?'}%｜技术 {sr.tech_template || '-'} {sr.weight_tech ?? '?'}%｜价格 {sr.weight_price ?? '?'}%</>}
         </Descriptions.Item>
       </Descriptions>
       <Collapse items={[
@@ -79,7 +92,7 @@ function PackagePanel({ pkg, onChange }: { pkg: PackageTRM; onChange: (p: Packag
         ) },
         ...pkg.spec_docs.map((sd, si) => ({
           key: `s${si}`,
-          label: <>技术规范书 {sd.spec_id || sd.title}（参数 {sd.param_rows.length} 行，重点要求 {sd.param_rows.filter((r) => r.star).length} 项）{!sd.structured && <Tag style={{ marginLeft: 8 }}>按附件逐项响应</Tag>}</>,
+          label: <>技术规范书 {sd.spec_id || sd.title}（参数 {sd.param_rows.length} 行，重点要求 {sd.param_rows.filter((r) => r.star).length} 项）{sd.reference_only ? <Tag color="orange">仅有转引，缺正文</Tag> : !sd.structured && <Tag style={{ marginLeft: 8 }}>按附件逐项响应</Tag>}</>,
           children: (
             <Table size="small" rowKey="row" pagination={{ pageSize: 20 }} dataSource={sd.param_rows}
               columns={[
@@ -110,7 +123,9 @@ export default function TrmConfirmPage() {
   const [sourceOpen, setSourceOpen] = useState(false)
   const [source, setSource] = useState('main')
   useEffect(() => { setSource('main') }, [pkgIndex])
-  const { data, isLoading, error } = useQuery({ queryKey: ['trm', id], queryFn: () => api.trm(id, true) })
+  const [tab, setTab] = useState('kt')
+  const revision = useRef('')
+  const { data, isLoading, error } = useQuery({ queryKey: ['trm', id], queryFn: () => api.purchaseReview(id), refetchOnWindowFocus: false })
   const [trm, setTrm] = useState<TRM | null>(null)
   const [saving, setSaving] = useState(false)
   const saved = useRef('')
@@ -125,17 +140,37 @@ export default function TrmConfirmPage() {
       okText: '放弃修改并离开', cancelText: '继续核对', onOk: () => blocker.proceed(), onCancel: () => blocker.reset() })
     return () => dialog.destroy()
   }, [blocker])
-  useEffect(() => { if (data) { saved.current = JSON.stringify(data); setTrm(data) } }, [data])
+  useEffect(() => {
+    if (data && !dirty) {
+      saved.current = JSON.stringify(data.value)
+      revision.current = data.revision
+      setTrm(data.value)
+    }
+  }, [data, dirty])
+  const first = data?.issues[pkgIndex]?.find(i => i.blocking)?.field
+  useEffect(() => {
+    if (!first) return
+    const batch = ['batch_no', 'batch_name'].includes(first)
+    setTab(batch ? 'kt' : 'pk')
+    const frame = requestAnimationFrame(() => document.getElementById(
+      batch ? 'purchase-' + first : 'purchase-' + pkgIndex + '-' + first
+    )?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [first, pkgIndex])
 
   if (error) return <Alert type="error" message={errorMessage(error)} />
-  if (isLoading || !trm) return <Spin />
+  if (isLoading || !trm || !data) return <Spin />
 
+  const pkg = trm.packages[pkgIndex]
+  const pending = data.issues[pkgIndex]?.filter(i=> i.blocking && i.code !== 'missing_field') ?? []
+  const missing = [['批次名称',trm.batch_name],['采购编号',trm.batch_no],['分标名称',pkg?.sub_name],['包号',pkg?.pkg_no]].filter(([,v])=>!v?.trim())
   const save = async (continueToQualification = false) => {
     setSaving(true)
     try {
-      await api.confirmTrm(id, trm)
+      const result = await api.confirmTrm(id, trm, revision.current, !continueToQualification)
+      revision.current = result.revision
       saved.current = JSON.stringify(trm)
-      qc.setQueryData(['trm', id], trm)
+      await qc.invalidateQueries({queryKey:['trm',id]})
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['project-detail', id] }),
         qc.invalidateQueries({ queryKey: ['projects'] }),
@@ -143,7 +178,7 @@ export default function TrmConfirmPage() {
         qc.invalidateQueries({ queryKey: ['workflow', id] }),
         qc.invalidateQueries({ queryKey: ['preparation', id] }),
       ])
-      message.success('采购信息已保存，将用于检查投标资格、标书生成和审查')
+      message.success(continueToQualification ? '采购信息已确认' : '草稿已暂存，尚未替换确认版')
       if (continueToQualification) nav(href('workbench', pkgIndex, 'prepare'))
     } catch (e) { message.error(errorMessage(e)) } finally { setSaving(false) }
   }
@@ -151,14 +186,24 @@ export default function TrmConfirmPage() {
 
   return (
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
-      <Space wrap style={{ justifyContent: 'space-between', width: '100%' }}><Text type="secondary">核对系统提取的信息，确认后开始准备文件。</Text><Button onClick={() => setSourceOpen(true)}>查看采购原文</Button></Space>
+      <Space wrap style={{ justifyContent: 'space-between', width: '100%' }}><Text type="secondary">系统已从原件提取，核对即可，有误再修改。未知留空，原件写明无限价时填“无”。</Text><Space wrap><Button onClick={() => setSourceOpen(true)}>查看采购原文</Button><Button href={api.sourceArchiveUrl(id)}>下载原包核对附件</Button></Space></Space>
       {trm.warnings.length > 0 && <Collapse items={[{ key: 'warnings', label: `有 ${trm.warnings.length} 条提取提醒，展开核对`, children: <ul>{trm.warnings.map((warning, i) => <li key={i}>{purchaseWarningLabel(warning)}</li>)}</ul> }]} />}
-      <div><Tabs items={[
-        { key: 'kt', label: '关键投标要求', children: <KeyTermsForm kt={trm.key_terms} onChange={(k) => setTrm({ ...trm, key_terms: k })} /> },
+      {data.draft && <Alert message="正在编辑暂存草稿，生成仍使用已确认版本" type="info" showIcon />}
+      {missing.length > 0 && <Alert type="error" showIcon message={'还需补录 · '+missing.map(r=>r[0]).join('、')} action={<Button onClick={()=>setTab(!trm.batch_name.trim()||!trm.batch_no.trim()?'kt':'pk')}>定位字段</Button>}/>}
+      {pending.map(i=><Alert key={i.message} showIcon type="error" message={i.message} description={i.action+'。上传将新建项目，保留原记录。'} action={<Button onClick={()=>nav('/')}>补交完整包</Button>}/>)}
+      <div><Tabs activeKey={tab} onChange={setTab} items={[
+        { key: 'kt', label: '关键投标要求', children: <>
+          <Form layout="vertical" component="div">
+            {([['batch_name','批次名称'],['batch_no','采购编号'],['purchaser','采购人']] as const).map(([key,label])=><Form.Item key={key} label={label} required={key!=='purchaser'}>
+              <Input id={'purchase-'+key} value={trm[key]} onChange={e=>setTrm({...trm,[key]:e.target.value})} placeholder="请对照原件填写" />
+            </Form.Item>)}
+          </Form>
+          <KeyTermsForm kt={trm.key_terms} onChange={(k) => setTrm({ ...trm, key_terms: k })} />
+        </> },
         { key: 'pk', label: `采购包（${trm.packages.length}）`, children: (
           <Tabs className="package-tabs" tabPosition="top" activeKey={String(pkgIndex)} onChange={key => setPkgIndex(Number(key))} items={trm.packages.map((p, i) => ({
-            key: String(i), label: `${p.sub_no} ${p.sub_name} ${p.pkg_no}`.trim() || `包 ${i + 1}`,
-            children: <PackagePanel pkg={p} onChange={(np) => setPkg(i, np)} />,
+            key: String(i), label: `${p.sub_no} ${p.sub_name} ${p.pkg_no}`.trim() || `第 ${i + 1} 条（包号待核对）`,
+            children: <PackagePanel index={i} pkg={p} onChange={(np) => setPkg(i, np)} />,
           }))} />
         ) },
         { key: 'rj', label: `可能导致投标无效的情形（${trm.rejection_rules.length}）`, children: (
@@ -192,9 +237,10 @@ export default function TrmConfirmPage() {
       </Drawer>
       <Card size="small" className="confirmation-actions workflow-footer">
         <Space wrap>
-          <Button type="primary" loading={saving} onClick={() => save(true)}>确认并准备投标文件</Button>
-          <Button disabled={saving} onClick={() => save()}>仅保存，留在本页</Button>
-          <Text type="secondary">请对照采购原件核对；保存后的信息将用于检查投标资格、标书生成和审查</Text>
+          <Input aria-label="修正依据" placeholder="修正依据（原件、页码或澄清记录）" value={trm.review_basis} onChange={e=>setTrm({...trm,review_basis:e.target.value})}/>
+          <Button type="primary" disabled={!!missing.length || !!pending.length} loading={saving} onClick={() => save(true)}>确认并准备投标文件</Button>
+          <Button disabled={saving} onClick={() => save()}>暂存草稿</Button>
+          <Text type="secondary">确认后用于资格检查、标书生成和审查。更换包身份需重新选择材料。</Text>
         </Space>
       </Card>
     </Space>

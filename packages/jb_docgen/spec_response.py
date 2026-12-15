@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import docx
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm
 from docx.table import Table
@@ -210,6 +211,33 @@ def respond_table(table: Table, product: Optional[Product], *,
 
 # ---------- 复制 + 插入 ----------
 
+def _scope_directory(doc, blocks):
+    """标记附件范围，使主目录与规范书原目录更新时各自只收录自己的标题。"""
+    paragraphs = [node for _, node in blocks if node.tag == qn('w:p')]
+    if not paragraphs:
+        return
+    ids = [int(i) for root in [doc.element, *(n for _, n in blocks)]
+           for i in root.xpath('.//w:bookmarkStart/@w:id') if i.isdigit()]
+    key = str(max(ids, default=0) + 1)
+    name = 'jb_spec_' + key
+    start, end = OxmlElement('w:bookmarkStart'), OxmlElement('w:bookmarkEnd')
+    start.set(qn('w:id'), key)
+    start.set(qn('w:name'), name)
+    end.set(qn('w:id'), key)
+    paragraphs[0].insert(int(paragraphs[0].pPr is not None), start)
+    paragraphs[-1].append(end)
+    for _, node in blocks:
+        for toc in node.xpath('.//w:instrText | .//w:fldSimple'):
+            simple = toc.tag == qn('w:fldSimple')
+            code = toc.get(qn('w:instr'), '') if simple else toc.text or ''
+            if re.match(r'^\s*TOC\b', code) and '\\b ' not in code:
+                code += ' \\b ' + name + ' '
+                if simple:
+                    toc.set(qn('w:instr'), code)
+                else:
+                    toc.text = code
+
+
 def append_spec(doc, anchor_el, spec_path: str, product: Optional[Product], title: str,
                 plans: Optional[dict[str, str]] = None, service_mode: bool = False,
                 heading_level: int = 2, preserve_columns: bool = False) -> tuple[object, int, bool]:
@@ -230,6 +258,7 @@ def append_spec(doc, anchor_el, spec_path: str, product: Optional[Product], titl
             continue
         blocks.append((el, importer.copy(el)))
     last = M.insert_heading_after(doc, anchor_el, title, level=heading_level)._p
+    _scope_directory(doc, blocks)
     responded = 0
     for el, new in blocks:
         last.addnext(new)

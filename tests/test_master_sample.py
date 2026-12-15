@@ -23,7 +23,8 @@ JIANGXI_PKG = os.path.join(WS, "物资/通信监控系统/包1_完整招标文�
 
 
 def _profile():
-    return CompanyProfile(name="样本测试企业", credit_code="91320000MA1234567X", address="南京市江北新区",
+    return CompanyProfile(bid_context={'commercial': {'business_deviation':'无偏差', 'technical_deviation':'无偏差'}},
+                          name="样本测试企业", credit_code="91320000MA1234567X", address="南京市江北新区",
                           legal_person="张三", authorized_rep="李四", authorized_rep_title="销售经理",
                           performances=[Performance(project="某变电站通信改造", buyer="国网某公司", amount_wan=88,
                                                     signed_date="2025-03-01", evidence=["合同", "发票"])],
@@ -147,7 +148,7 @@ def test_industry_service_tables_preserve_procurement_layout():
     profile.personnel = [Person(id='one', name='测试甲', education='本科'),
                          Person(id='two', name='测试乙', education='专科')]
     ctx = GenContext(trm=TRM(), pkg=PackageTRM(), profile=profile, product=None)
-    _fill_deviation(doc, [])
+    _fill_deviation(doc, [], ctx)
     _fill_performances(doc, ctx)
     _fill_personnel(doc, ctx)
     assert len(doc.tables) == 5  # 原四表，简历表由一张扩展为每人一张

@@ -28,12 +28,22 @@ def readiness(p, index, profile):
         blockers.append(str(exc))
     facts = fact_state(p, index, profile)
     formats = '\n'.join(x.title + '\n' + '\n'.join(x.paragraphs) for x in trm.format_blocks)
+    from .commercial import pending, score_items
+    commercial = facts['commercial']
+    data = (commercial['confirmation']['data']
+            if commercial['confirmation'] and not commercial['stale'] else {})
+    gaps = pending(formats, data, score_items(trm, pkg))
+    if commercial['stale'] or gaps:
+        message = '资料已变化，请重新核对' if commercial['stale'] else '请核对' + '、'.join(gaps[:4])
+        confirmations.append({'task': 'commercial', 'title': '本包声明与证明', 'message': message})
     authority = facts['authorization']
     if re.search('授权委托书|授权书|委托代理人', formats):
         if not authority['confirmation'] or authority['stale']:
             confirmations.append({'task': 'authorization', 'title': '本次授权',
-                                  'message': '请确认本包被授权人及职务'})
-        elif not authority['confirmation']['data'].get('identity_attachments'):
+                                  'message': '请选择法人本人响应或委托代理，并核对被授权人及职务'})
+        elif (not authority['confirmation']['data'].get('legal_attachments') or
+              (authority['confirmation']['data'].get('mode') != 'legal' and
+               not authority['confirmation']['data'].get('identity_attachments'))):
             warnings.append('本次授权尚未关联身份证明，生成稿中将保留缺项提示')
     team = team_blockers(p, index, profile)
     if team:

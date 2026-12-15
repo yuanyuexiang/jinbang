@@ -48,6 +48,7 @@ class SpecDoc(BaseModel):
     title: str = ""
     source: str = ""        # 相对路径
     structured: bool = True
+    reference_only: bool = False
     param_rows: list[SpecParamRow] = Field(default_factory=list)
     n_paragraphs: int = 0   # 非空段落数：同一 ID 的封面 docx 与正文 docx 去重时偏好正文
 
@@ -115,6 +116,10 @@ class KeyTerms(BaseModel):
     bid_deadline_text: str = ""           # 公告原文片段
     bid_open_time: Optional[str] = None   # 开标时间；国网电子开标多为"同投标截止时间"
     bid_open_note: str = ""
+    response_deadline: Optional[str] = None
+    registration_deadline: Optional[str] = None
+    submission_notes: list[str] = Field(default_factory=list)
+    sign_note: str = ""
     max_price_clause: str = ""
     max_price_note: str = ""
     vat_note: str = ""
@@ -123,6 +128,7 @@ class KeyTerms(BaseModel):
 
 class ScoringRef(BaseModel):
     """本包应用的评审办法（前附表之三 / 服务类需求一览表）。"""
+    indexed: bool = False
     price_method: str = ""          # 如 区间平均价浮动法
     benchmark_c: Optional[float] = None
     biz_template: str = ""          # 如 FWSW01服务类通用商务详评细则
@@ -136,6 +142,11 @@ class PackageTRM(BaseModel):
     sub_no: str = ""
     sub_name: str = ""
     pkg_no: str = ""
+    pkg_name: str = ""
+    sources: dict[str, list[str]] = Field(default_factory=dict)
+    conflicts: list[str] = Field(default_factory=list)
+    deposit_yuan: Optional[float] = None
+    quote_rows: int = 0
     project_name: str = ""
     project_unit: str = ""
     scope: str = ""
@@ -156,6 +167,10 @@ class PackageTRM(BaseModel):
 class TRM(BaseModel):
     batch_name: str = ""
     batch_no: str = ""
+    review_basis: str = ""
+    purchaser: str = ""
+    financial_years: list[int] = Field(default_factory=list)
+    since_founded: bool = False
     terminology: str = "投标"      # 投标 | 应答
     source_zip: str = ""
     prenotice: list[PrenoticeClause] = Field(default_factory=list)

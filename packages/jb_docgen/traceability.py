@@ -19,7 +19,7 @@ from jb_store import projects as pm
 from . import material_checks, preparation, workflow
 
 GROUPS = {'terms': '关键投标要求', 'qualification': '资格与证明', 'specification': '技术与服务要求',
-          'submission': '提交要求', 'rejection': '否决情形', 'format': '规定格式'}
+          'scoring': '商务评分标准', 'submission': '提交要求', 'rejection': '否决情形', 'format': '规定格式'}
 
 
 def catalog(p, index):
@@ -72,6 +72,11 @@ def catalog(p, index):
             source = pkg.spec_docs[spec_index].source if spec_index < len(pkg.spec_docs) else '技术规范书'
             add('specification', f'技术规范正文 · 条目{position}', text, f'{source} · 正文位置{position}',
                 ('personnel', 'performances', 'products'), f'spec:{spec_index}')
+    from .commercial import score_items
+    for item in score_items(trm, pkg):
+        add('scoring', item['element'], item['group'] + '\n' + item['content'],
+            item['source'] + ' · ' + item['element'], ('certificates', 'financials', 'performances'), '')
+        rows[-1]['score_key'] = item['key']
     for i, row in enumerate(trm.submission_table):
         add('submission', row.item, f'{row.section} · {row.item}\n提交渠道：{ "、".join(row.channels)}\n位置：{row.port}',
             f'提交方式表 · 条目{i + 1}')
@@ -202,15 +207,23 @@ def state(s, p, index, cp, out_dir):
     artifact = workflow.latest(p, index, cp.name)
     flow = workflow.workflow_state(s, p, index, cp.name, out_dir)
     generation_stale = flow['stale']
+    facts = preparation.fact_state(p, index, cp)
+    current = facts['commercial']
+    reviewed = (current['confirmation']['data'] if current['confirmation'] and not current['stale'] else {})
     for row in rows:
         link = links.get(row['id'])
+        if row.get('score_key'):
+            ids = reviewed.get('support', {}).get(row['score_key'], [])
+            row['bid_proofs'] = [records['certificates:' + cid]['title'] for cid in ids
+                                 if 'certificates:' + cid in records]
+            row['checked'] = row['score_key'] in reviewed.get('checked', [])
         stale = bool(link and (link.get('basis') != _basis(p, index, row, records, link, artifact)
                               or link.get('response') and generation_stale))
         row['link_revision'] = workflow.fingerprint(link)
         row['link'] = {k: v for k, v in (link or {}).items() if k not in ('basis', 'profile')}
         row['status'] = 'stale' if stale else 'confirmed' if link and link.get('confirmed') else 'linked' if link else 'unlinked'
     trm = TRM.model_validate(p.trm_confirmed or p.trm or {})
-    authorization = preparation.fact_state(p, index, cp)["authorization"]
+    authorization = facts["authorization"]
     checks = material_checks.checks(
         rows, trm, trm.packages[index], workflow.selected_profile(p, index, cp), records,
         bool(authorization["confirmation"] and not authorization["stale"]),

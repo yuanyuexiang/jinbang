@@ -65,6 +65,11 @@ def _run_parse(task_id: str, project_id: str) -> None:
         return
     with session() as s:
         p = s.get(Project, project_id)
+        from jb_docgen.purchase_review import clear_package_context
+        clear_package_context(s, p, trm)
+        if (p.results or {}).get("purchase_draft"):
+            pm.log_event(s, project_id, "reparsed", "原采购草稿已归档", {"draft": p.results["purchase_draft"]})
+            p.results = {k: v for k, v in p.results.items() if k != "purchase_draft"}
         if p.trm_confirmed:
             pm.log_event(s, project_id, "reparsed", "重新解析：原确认版已存档，新结果待核对",
                          {"previous_confirmed": p.trm_confirmed})

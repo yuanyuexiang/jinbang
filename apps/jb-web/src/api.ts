@@ -63,7 +63,10 @@ export interface Task {
   id: string; project_id: string; kind: string; status: string; progress: number
   message: string; result: Record<string, unknown> | null
 }
+export type PurchaseIssue = { category: string; message: string; code?: string; field?: string; blocking: boolean; action: string }
 export interface KeyTerms {
+  response_deadline?: string; registration_deadline?: string; bid_deadline?: string | null
+  submission_notes?: string[]; sign_note?: string
   validity_days: number | null; validity_clause: string
   deposit_mode: string | null; deposit_clause: string
   sign_whole_doc: boolean | null; sign_clause: string
@@ -72,7 +75,7 @@ export interface KeyTerms {
   vat_note: string; llm_filled: string[]
 }
 export interface SpecParamRow { row: number; name: string; unit: string; required: string; star: boolean; response: string | null }
-export interface SpecDoc { spec_id: string; title: string; source: string; structured: boolean; param_rows: SpecParamRow[] }
+export interface SpecDoc { reference_only?: boolean; spec_id: string; title: string; source: string; structured: boolean; param_rows: SpecParamRow[] }
 export interface Material { sub_no: string; pkg: string; project: string; desc: string; unit: string; qty: string; deliver_date: string; deliver_place: string; spec_id: string }
 export interface QualificationItem {
   sub_name: string; pkg: string; performance_req: string; test_report_req: string
@@ -84,12 +87,14 @@ export interface ScoringRef {
   weight_biz: number | null; weight_tech: number | null; weight_price: number | null
 }
 export interface PackageTRM {
+  identity_source?: string; sources?: Record<string, string[]>; pkg_name?: string; deposit_yuan?: number; quote_rows?: number; duration_text?: string
   sub_no: string; sub_name: string; pkg_no: string; project_name: string; project_unit: string; scope: string
   budget_yuan: number | null; max_price: string; duration_days: number | null; price_mode: string
   allow_consortium: boolean | null; scoring_ref: ScoringRef
   materials: Material[]; qualification: QualificationItem[]; spec_docs: SpecDoc[]
 }
 export interface TRM {
+  purchaser?: string; review_basis?: string
   batch_name: string; batch_no: string; terminology: string; source_zip: string
   prenotice: { clause_no: string; name: string; content: string }[]
   rejection_rules: { category: string; aspect: string; text: string }[]
@@ -153,6 +158,9 @@ export interface PreparationReadiness {
   blockers: string[]; confirmations: { task: string; title: string; message: string }[]; warnings: string[]; ready: boolean
 }
 export interface PreparationState {
+  business_items: { key: string; element: string; group: string; content: string; source: string }[]
+  selected_certificates: string[] | null
+  financial_years: number[]
   active_suggestion?: string | null
   registration_requirements: { title: string; text: string }[]
   readiness: PreparationReadiness
@@ -199,6 +207,7 @@ export interface DocumentPreview { filename: string; generation_id?: string; blo
 export interface RequirementEvidence { id: string; kind: string; title: string; attachments: { id: string; filename: string }[] }
 export interface RequirementResponse { filename: string; generation_id: string; block_id: string }
 export interface RequirementRow {
+  bid_proofs?: string[]; checked?: boolean
   id: string; group: string; title: string; text: string; source: string; document: string; evidence_kinds: string[]; link_revision: string
   status: 'unlinked' | 'linked' | 'confirmed' | 'stale'
   link: { evidence_ids?: string[]; response?: RequirementResponse | null; note?: string; confirmed?: boolean; actor?: string; updated_at?: string }
@@ -322,7 +331,9 @@ export const api = {
     req<{ selection: MaterialSelection; profile: CompanyProfile }>(`/api/projects/${id}/materials?profile=${encodeURIComponent(profile)}&pkg_index=${pkgIndex}`),
   saveMaterials: (id: string, profile: string, pkgIndex: number, selection: MaterialSelection) =>
     req<{ ok: boolean }>(`/api/projects/${id}/materials?profile=${encodeURIComponent(profile)}&pkg_index=${pkgIndex}`, json(selection)),
-  reparse: (id: string) => req<{ task_id: string; mode: string }>(`/api/projects/${id}/reparse`, { method: 'POST' }),
+  purchaseReview: (id: string) => req<{value: TRM; revision: string; draft: boolean; issues: PurchaseIssue[][]}>(`/api/projects/${id}/purchase-review`),
+  reparsePreview: (id: string) => req<{revision: string; changes: {label: string; before: string; after: string}[]}>(`/api/projects/${id}/purchase-review?preview=true`),
+  reparse: (id: string, revision = '') => req<{ task_id: string; mode: string }>(`/api/projects/${id}/reparse?revision=${revision}`, { method: 'POST' }),
   generate: (id: string, profile: string, pkgIndex: number, withDraft: boolean, allowIncomplete = false) =>
     req<{ task_id: string; mode: string }>(`/api/projects/${id}/generate?profile=${encodeURIComponent(profile)}&pkg_index=${pkgIndex}&with_draft=${withDraft}&allow_incomplete=${allowIncomplete}`, { method: 'POST' }),
   review: (id: string, profile: string, pkgIndex: number) =>
@@ -354,7 +365,7 @@ export const api = {
   },
   task: (id: string) => req<Task>(`/api/tasks/${id}`),
   trm: (id: string, confirmed = false) => req<TRM>(`/api/projects/${id}/trm?confirmed=${confirmed}`),
-  confirmTrm: (id: string, trm: TRM) => req<{ ok: boolean }>(`/api/projects/${id}/trm`, json(trm)),
+  confirmTrm: (id: string, trm: TRM, revision: string, draft: boolean) => req<{ ok: boolean; revision: string }>(`/api/projects/${id}/trm?revision=${revision}&draft=${draft}`, json(trm)),
   profiles: () => req<ProfileSummary[]>('/api/profiles'),
   companySources: () => req<CompanySource[]>('/api/company-enrichment/sources'),
   previewCompanyRegistry: (file: File) => {

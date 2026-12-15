@@ -2,9 +2,10 @@ import { errorMessage, taskMessageLabel } from '../uiLabels'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Card, Checkbox, Collapse, Drawer, Form, Input, Select, Space, Table, Tag, Typography, message } from 'antd'
+import { Alert, Button, Card, Checkbox, Collapse, Drawer, Form, Input, Radio, Select, Space, Table, Tag, Typography, message } from 'antd'
 import { api, FactSuggestions, PreparationState, BidMember, Person } from '../api'
 import CompanyFactsFields, { STAT_FIELDS } from './CompanyFactsFields'
+import CommercialFields from './CommercialFields'
 import RelationshipConfirmation from './RelationshipConfirmation'
 import './PreparationPanel.css'
 import { projectUrl, taskFinished } from '../projectNavigation'
@@ -24,6 +25,7 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
   const [suggesting, setSuggesting] = useState(false)
   const [itemId, setItemId] = useState<string>()
   const members: BidMember[] = Form.useWatch('members', form) ?? []
+  const mode = Form.useWatch('mode', form)
   const personId = Form.useWatch('person_id', form)
   const { data: task, error: taskError } = useTask(suggestionTask)
   const result = task?.status === 'done' ? task.result as unknown as FactSuggestions : undefined
@@ -51,6 +53,9 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
   }, [editor, id, profile, pkgIndex, disabled])
   const snapshot = editor?.snapshot
   const returnTo = projectUrl(id, 'workbench', { profile, pkgIndex }, 'prepare')
+  const kbLink = (tab: string) => '/kb/' + encodeURIComponent(profile) + '?tab=' + tab + '&returnTo=' + encodeURIComponent(returnTo)
+  const legal = snapshot?.profile.legal_person
+  const legalFiles = new Set([...(snapshot?.profile.certificates ?? []).filter(x => x.status === 'approved' && x.cert_type === '身份证明'), ...(snapshot?.profile.personnel ?? []).filter(x => x.status === 'approved')].filter(x => legal && x.name === legal).flatMap(x => x.attachments ?? []))
   const personLink = (person?: Person) => `/kb/${encodeURIComponent(profile)}?tab=personnel&item=${person?.id ?? 'new'}&returnTo=${encodeURIComponent(returnTo)}`
   const refresh = async () => {
     for (const key of [['profile', profile], ['profiles'], ['materials', id], ['workflow', id], ['preparation', id], ['relationship', id], ['qualification', id], ['requirements', id]]) await qc.invalidateQueries({ queryKey: key })
@@ -62,7 +67,7 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
     form.resetFields()
     if (kind === 'statistics') form.setFieldsValue(Object.fromEntries([...STAT_FIELDS.map(x => x[0]), 'staff_as_of', 'staff_source'].map(k => [k, data.profile[k]])))
     if (kind === 'registration') form.setFieldsValue({ registration: data.profile.registration ?? {}, shareholders: data.profile.shareholders ?? [] })
-    if (kind === 'authorization' || kind === 'team') form.setFieldsValue(data.facts[kind]?.confirmation?.data ?? (kind === 'team' ? { members: [], arrival_commitment: false } : {}))
+    if (['authorization', 'team', 'commercial'].includes(kind)) form.setFieldsValue(data.facts[kind]?.confirmation?.data ?? (kind === 'team' ? { members: [], arrival_commitment: false } : {}))
     if (kind === 'team' && !data.facts.team?.confirmation?.data.members?.length) form.setFieldValue('arrival_commitment', false)
   }
   useEffect(() => {
@@ -128,6 +133,11 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
         </Space>
       </Card>)}
     </div>
+    {data && <Space wrap style={{ marginBlock: 12 }}>
+      <Link to={kbLink('main')}>法人、负责人及单位概况</Link>
+      <Link to={kbLink('financials')}>年度财务{data.financial_years?.join(' / ')}</Link>
+      <Link to={kbLink('certificates')}>证照与证明附件</Link>
+    </Space>}
     {data && !data.tasks.some(t => t.required && !t.complete && !['system', 'other'].includes(t.id)) && <Alert type="success" showIcon message="当前已识别的文件填写事项已处理。" />}
     {!!data?.tasks.some(t => !t.required && !t.complete && !['system', 'other'].includes(t.id)) && <Collapse style={{ marginTop: 16 }} items={[{ key: 'optional', label: '其他企业资料与安排（按本包实际要求完善）', children: <Space direction="vertical">{data.tasks.filter(t => !t.required && !t.complete && !['system', 'other'].includes(t.id)).map(t => <Space key={t.id}><Typography.Text>{t.title}</Typography.Text><Button disabled={disabled} onClick={() => open(t.id)}>查看 / 完善</Button></Space>)}</Space> }]} />}
     {!!data?.tasks.some(t => ['system', 'other'].includes(t.id)) && <Collapse style={{ marginTop: 16 }} items={[{ key: 'system', label: '上次生成发现的问题', children: <Space direction="vertical">{data.tasks.filter(t => ['system', 'other'].includes(t.id)).map(t => <Button key={t.id} disabled={disabled} onClick={() => open(t.id)}>{t.title}</Button>)}<Button disabled={disabled} onClick={onRepair}>更新标书并检查</Button></Space> }]} />}
@@ -175,14 +185,21 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
               <Collapse items={[{ key: 'original', label: '为什么需要这些信息？查看招标原文', children: snapshot.registration_requirements?.length ? snapshot.registration_requirements.map((x, i) => <Typography.Paragraph key={i}><strong>{x.title}</strong><br />{x.text}</Typography.Paragraph>) : '当前未提取到包含这些字段的招标原表。以下为企业长期资料，不表示本包全部必填；请先核对采购原件。' }]} />
             </>}
             {['statistics', 'registration'].includes(editor.kind) && <CompanyFactsFields kind={editor.kind} form={form} />}
+            {editor.kind === 'commercial' && <>
+              <Link to={kbLink('certificates')}>维护证照及证明附件</Link>
+              <CommercialFields snapshot={snapshot} form={form} />
+            </>}
             {editor.kind === 'authorization' && <>
-              <Alert type="info" showIcon message="项目名称与授权范围由采购文件自动填写。这里只确认本次授权人及职务，选择不会修改常用授权人。" />
+              <Form.Item name="mode" label="本包签署方式" rules={[{ required: true }]}><Radio.Group options={[{ label: '法人本人响应', value: 'legal' }, { label: '委托代理', value: 'agent' }]} /></Form.Item>
+              <Link to={kbLink('main')}>核对法定代表人及职务</Link> · <Link to={kbLink('certificates')}>上传同名身份证明</Link>
+              <Form.Item name="legal_attachments" label={String(legal || '法人未录入') + ' · 法人身份证明正反面'} extra="从同名的已审核人员附件或身份证明中核对后选择"><Select mode="multiple" options={snapshot.attachments.filter(x => legalFiles.has(x.id)).map(x => ({value:x.id, label:x.filename}))} /></Form.Item>
+              {mode === 'agent' && <>
               <Form.Item name="person_id" label="本次被授权人" rules={[{ required: true }]}><Select placeholder="从已审核人员中选择" options={candidates.map(x => ({ value: x.id, label: `${x.name} · ${x.title || '职务未录入'}` }))}
                 onChange={value => { const person = candidates.find(x => x.id === value); form.setFieldValue('title', person?.title || ''); form.setFieldValue('identity_attachments', snapshot.attachments.filter(x => person?.attachments?.includes(x.id) && x.filename.includes('身份证')).map(x => x.id)) }} /></Form.Item>
               <Form.Item name="identity_attachments" label="本次授权书附用的身份证明" extra="请核对材料内容并选择身份证正反面或要求的身份证明，系统自动装入商务文件。"><Select mode="multiple" options={snapshot.attachments.filter(x => candidates.find(p => p.id === personId)?.attachments?.includes(x.id)).map(x => ({ value: x.id, label: x.filename }))} /></Form.Item>
-              <Form.Item name="title" label="本次授权书所填职务" rules={[{ required: true, whitespace: true }]}><Input /></Form.Item>
+              <Form.Item name="title" label="被授权人职务" rules={[{ required: true, whitespace: true }]}><Input /></Form.Item>
               {personId && <Card size="small" title="被授权人已有证明材料">{attachmentsFor(candidates.find(x => x.id === personId)?.attachments)}<br /><Link to={personLink(candidates.find(x => x.id === personId))}>补充或核对该人员的身份证及职务材料</Link></Card>}
-              <Link to={personLink()}>新增企业人员</Link>
+              <Link to={personLink()}>新增企业人员</Link></>}
             </>}
             {editor.kind === 'team' && <div className="preparation-team">
               <Alert type="info" showIcon message="选择人员和岗位只确认本次安排，不自动证明符合资格。工作经历、专业、社保等仍应对照原件核验。" />

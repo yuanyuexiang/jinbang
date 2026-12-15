@@ -117,7 +117,7 @@ def test_native_toc_wraps_cache_and_preserves_source_toc(tmp_path):
     assert add_navigation(str(path))
     d = Document(path)
     codes = d.element.xpath('.//w:instrText/text()')
-    assert any('TOC ' in code and '\\o "1-3"' in code for code in codes)
+    assert any('TOC ' in code and '\\o "1-4"' in code for code in codes)
     assert d.element.xpath('.//w:fldChar[@w:fldCharType="separate"]')
     assert len(d.element.xpath('.//w:hyperlink')) == 1
     before = d.element.xml

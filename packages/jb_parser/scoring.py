@@ -56,6 +56,10 @@ def parse_xlsx(path: str, relpath: str) -> Optional[ScoringTemplate]:
             for r in ws.iter_rows(values_only=True)]
     wb.close()
     rows = [r for r in rows if any(r)]
+    return _template(rows, relpath)
+
+
+def _template(rows: list[list[str]], relpath: str) -> Optional[ScoringTemplate]:
     if not rows:
         return None
     name = rows[0][0] if rows[0] else os.path.basename(relpath)
@@ -64,7 +68,7 @@ def parse_xlsx(path: str, relpath: str) -> Optional[ScoringTemplate]:
     group = ""
     for r in rows[1:]:
         cells = [c for c in r if c]
-        if not cells or cells[0] in ("评审要素", "项目"):
+        if not cells or cells == ["返回"] or cells[0] in ("评审要素", "项目"):
             continue
         # 三列（项目|评审要素|评审内容）：cells[0] 为分组；两列：cells[0] 即要素；单列：续行
         if len(cells) >= 3:
@@ -99,3 +103,42 @@ def parse_docx_name_only(relpath: str) -> ScoringTemplate:
     """价格评分模板为 docx 公式文档，S1 只登记名称，公式参数化在价格模块做。"""
     name = os.path.splitext(os.path.basename(relpath))[0]
     return ScoringTemplate(name=name, kind=kind_from_path(relpath), source=relpath)
+
+
+def indexed_templates(path, source, pkg):
+    """汇总表只作索引。返回 None 表示普通工作簿，空列表表示索引未命中。"""
+    try:
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    except Exception:
+        return None
+    try:
+        if "汇总" not in wb.sheetnames:
+            return None
+        rows = wb["汇总"].values
+        header = list(next(rows, ()))
+        if not {"商务模板名称", "技术模板名称"}.issubset(header):
+            return None
+        pkg.scoring_ref.indexed = True
+        flag = pkg.demand_details.get("是否应用绩效评价结果")
+        if flag not in ("是", "否") or (flag == "是") != ("适用于应用绩效评价结果" in source):
+            return []
+        hits = [r for r in rows if pkg.sub_name and pkg.sub_name in r[:2]]
+        if len(hits) != 1:
+            return []
+        result = []
+        for label, kind in [("商务模板名称", "biz"), ("技术模板名称", "tech")]:
+            ref = str(hits[0][header.index(label)] or "").strip()
+            key = re.split("[：:]", ref)[0].strip()
+            if key not in wb.sheetnames:
+                continue
+            sheet = wb[key]
+            data = [["" if x is None else str(x).strip() for x in r] for r in sheet.values]
+            tpl = _template(data, source + "#" + key)
+            if tpl and tpl.items:
+                tpl.kind = kind
+                tpl.name = ref if "适用于应用绩效评价结果" in ref else (
+                    ref + ("（应用绩效）" if flag == "是" else "（无绩效）"))
+                result.append(tpl)
+        return result
+    finally:
+        wb.close()

@@ -55,7 +55,7 @@ def inputs(s, p: Project, profile: str):
     trm = TRM.model_validate(p.trm_confirmed or p.trm)
     attachments = [{"id": a.id, "sha256": a.sha256} for a in s.scalars(
         select(KbAttachment).where(KbAttachment.company == profile).order_by(KbAttachment.id))]
-    digest = fingerprint({"generation_rules_version": 4, "trm": trm.model_dump(), "profile": bid_profile_data(cp),
+    digest = fingerprint({"generation_rules_version": 5, "trm": trm.model_dump(), "profile": bid_profile_data(cp),
                           "attachments": attachments, "open_time": p.open_time,
                           "deadline": p.deadline,
                           "bid_facts": (p.results or {}).get("bid_facts", {}),
@@ -75,8 +75,12 @@ def material_selection(p: Project, pkg_index: int, profile: str) -> MaterialSele
 
 def selected_profile(p: Project, pkg_index: int, profile: CompanyProfile):
     from .preparation import apply_facts
-    return select_profile(apply_facts(p, pkg_index, profile),
-                          material_selection(p, pkg_index, profile.name))
+    selection = material_selection(p, pkg_index, profile.name)
+    years = (p.trm_confirmed or p.trm or {}).get("financial_years")
+    if years and selection.financials is None:
+        selection.financials = [f.id for f in profile.financials if f.status == "approved"
+                                and f.report_kind == "independent" and f.year.rstrip("年") in set(map(str, years))]
+    return select_profile(apply_facts(p, pkg_index, profile), selection)
 
 
 def qualify_selected(p: Project, trm: TRM, profile: CompanyProfile, use_llm: bool):
@@ -235,10 +239,10 @@ def _source_issues(s, p: Project, a: dict, out_dir: str, profile: str,
         if digest != a["input_hash"]:
             issues.append(WorkflowIssue(code="inputs_changed",
                                         message="采购要求、企业档案或附件已变化，请重新生成后复查"))
-        from .preparation import fact_state, team_blockers
+        from .preparation import TITLES, fact_state, team_blockers
         for kind, state in fact_state(p, a["pkg_index"], current_profile).items():
             if state["stale"]:
-                title = "本次授权" if kind == "authorization" else "项目团队"
+                title = TITLES[kind]
                 issues.append(WorkflowIssue(code="confirmation_stale",
                                             message=title + "确认已失效，请重新核实"))
         for message in team_blockers(p, a["pkg_index"], current_profile):

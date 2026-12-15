@@ -299,3 +299,68 @@ def test_completed_authorization_and_incomplete_team_are_distinct(preparation_pr
     team = next(t for t in state(case)['tasks'] if t['id'] == 'team')
     assert not team['complete'] and team['status'] == '待完善团队安排'
     assert any('不可投入' in note for note in team['current_notes'])
+
+
+def test_commercial_is_scoped_and_tracks_changes(preparation_project):
+    case = preparation_project
+    before = state(case)
+    data = {'business_deviation': '无偏差', 'technical_deviation': '附件说明',
+            'same_bid': '无', 'source': '原表复核', 'reuse_cover': True}
+    assert save(case, 'commercial', data).status_code == 200
+    assert state(case)['facts']['commercial']['stale'] is False
+    assert state(case, 1)['facts']['commercial']['confirmation'] is None
+    assert save(case, 'commercial', data, before['revision']).status_code == 409
+    assert save(case, 'commercial', dict(data, registry_proof='foreign')).status_code == 409
+    with session() as s:
+        p = s.get(Project, case[1])
+        profile = repo.load_profile(s, '准备测试企业')
+        assert workflow.selected_profile(p, 0, profile).bid_context['commercial']['same_bid'] == '无'
+        assert not profile.bid_context
+        profile.legal_person = '变更后的法人'
+        assert preparation.fact_state(p, 0, profile)['commercial']['stale']
+        assert workflow.selected_profile(p, 0, profile).bid_context['commercial'] == {}
+
+
+def test_signatory_branches_do_not_inherit_usual_contact(preparation_project):
+    case = preparation_project
+    assert save(case, 'authorization', {'mode': 'legal'}).status_code == 409
+    with session() as s:
+        cp = repo.load_profile(s, '准备测试企业')
+        cp.legal_person = '法人甲'
+        cp.legal_person_title = '董事长'
+        repo.save_profile(s, cp.name, cp)
+    assert save(case, 'authorization', {'mode': 'legal', 'person_id': 'person-a'}).status_code == 409
+    assert save(case, 'authorization', {'mode': 'legal', 'legal_attachments': ['foreign']}).status_code == 409
+    assert save(case, 'authorization', {'mode': 'legal'}).status_code == 200
+    with session() as s:
+        p = s.get(Project, case[1])
+        cp = repo.load_profile(s, '准备测试企业')
+        selected = workflow.selected_profile(p, 0, cp)
+        assert not selected.authorized_rep and not selected.authorized_rep_title
+        assert selected.bid_context['authorization']['name'] == '法人甲'
+        cp.legal_person_title = '总经理'
+        assert preparation.fact_state(p, 0, cp)['authorization']['stale']
+
+
+def test_purchase_draft_revision_and_protected_originals(preparation_project):
+    c, pid = preparation_project
+    base = f'/api/projects/{pid}'
+    before = c.get(base + '/purchase-review').json()
+    body = before['value']
+    body['packages'][0]['sub_name'] = '已核实分标'
+    body['review_basis'] = '需求一览表'
+    result = c.put(base + '/trm', json=body, params={'revision':before['revision'], 'draft':True})
+    assert result.status_code == 200
+    draft = c.get(base + '/purchase-review').json()
+    assert draft['draft'] and draft['revision'] != before['revision']
+    assert draft['value']['packages'][0]['sub_name'] == '已核实分标'
+    assert not c.get(base + '/trm?confirmed=true').json()['packages'][0]['sub_name']
+    assert c.put(base + '/trm', json=body, params={'revision':before['revision']}).status_code == 409
+    for field, value in [('pkg_no','包2'), ('sources', {'old':['fake.docx']}),
+                         ('spec_docs', [{'n_paragraphs':20,'source':'x.docx'}])]:
+        changed = {**body, 'packages':[{**body['packages'][0],field:value}, body['packages'][1]]}
+        assert c.put(base + '/trm', json=changed, params={'revision':draft['revision']}).status_code == 409
+    assert c.put(base + '/trm', json=body, params={'revision':draft['revision']}).status_code == 200
+    assert not c.get(base + '/purchase-review').json()['draft']
+    assert c.get(base + '/trm?confirmed=true').json()['packages'][0]['sub_name'] == '已核实分标'
+    assert not c.get(base + '/trm').json()['packages'][0]['sub_name']
