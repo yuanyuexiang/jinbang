@@ -170,7 +170,16 @@ export interface FactSuggestions {
 
 export interface Finding { rule_id: string; level: string; title: string; message: string; location: string; source: string }
 export interface ReviewResult { generation_id: string; blocked: boolean; counts: Record<string, number>; findings: Finding[]; markdown: string }
+export type WorkflowAction = 'wait' | 'confirm_trm' | 'prepare' | 'regenerate' | 'review' | 'resolve' | 'export'
 export interface WorkflowState {
+  pkg_index?: number
+  result_key?: string
+  requested_profile?: string | null
+  next_action?: WorkflowAction
+  issues?: { code: string; message: string }[]
+  can_review?: boolean
+  can_export?: boolean
+  review_stale?: boolean
   stale?: boolean
   preflight?: { category: string; message: string; action: string; blocking: boolean }[]
   profile: string | null
@@ -322,8 +331,8 @@ export const api = {
       `/api/projects/${id}/score?profile=${encodeURIComponent(profile)}&pkg_index=${pkgIndex}&llm=${llm}${taskId ? `&task_id=${taskId}` : ''}`, { method: 'POST' }),
   exportFile: (id: string, filename: string) =>
     req<{ ok: boolean; blocked_count: number; blocked_by: string[]; docx: string | null; pdf: string | null; notes: string[] }>(`/api/projects/${id}/export?filename=${encodeURIComponent(filename)}`, { method: 'POST' }),
-  submissionMatrix: (id: string, pkgIndex: number) =>
-    req<{ rows: { section: string; seq: string; item: string; channels: string[]; port: string; generated_file: string | null; status: string }[] }>(`/api/projects/${id}/submission-matrix?pkg_index=${pkgIndex}`),
+  submissionMatrix: (id: string, pkgIndex: number, profile = '') =>
+    req<{ rows: { section: string; seq: string; item: string; channels: string[]; port: string; generated_file: string | null; status: string }[] }>(`/api/projects/${id}/submission-matrix?pkg_index=${pkgIndex}&profile=${encodeURIComponent(profile)}`),
   fileUrl: (id: string, filename: string) => withToken(`/api/projects/${id}/files/${encodeURIComponent(filename)}`),
   profile: (name: string) => req<CompanyProfile>(`/api/profiles/${encodeURIComponent(name)}`),
   saveProfile: (name: string, p: CompanyProfile) => req<{ ok: boolean }>(`/api/profiles/${encodeURIComponent(name)}`, json(p)),

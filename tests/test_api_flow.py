@@ -86,3 +86,29 @@ def test_full_flow(client):
 def test_reject_non_zip(client):
     r = client.post("/api/projects", files={"file": ("a.txt", b"x", "text/plain")})
     assert r.status_code == 400
+
+
+@pytest.mark.parametrize("failure", ["connection", "parse", "save"])
+def test_parse_failure_and_retry_keep_project_and_task_in_sync(client, monkeypatch, failure):
+    from jb_parser.trm import TRM
+
+    def fail(*args, **kwargs):
+        raise ValueError("合成错误")
+
+    monkeypatch.setattr("jb_api.tasks.parse", lambda *args: TRM(batch_name="合成批次"))
+    with monkeypatch.context() as patch:
+        patch.setattr({
+            "connection": "jb_store.llm_connections.resolve",
+            "parse": "jb_api.tasks.parse",
+            "save": "jb_store.config.import_parsed_templates",
+        }[failure], fail)
+        created = client.post("/api/projects", files={"file": ("test.zip", b"test")}).json()
+    url = "/api/projects/" + created["id"]
+    failed = client.get(url).json()
+    assert failed["status"] == "failed" and failed["error"]
+    assert client.get("/api/tasks/" + created["task_id"]).json()["status"] == "failed"
+    retry = client.post(url + "/reparse").json()
+    assert client.get("/api/tasks/" + retry["task_id"]).json()["status"] == "done"
+    project = client.get(url).json()
+    assert project["status"] == "parsed" and project["error"] == ""
+    assert client.get(url + "/workflow").status_code == 409  # 合成空批次没有可审阅的包

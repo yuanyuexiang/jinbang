@@ -200,6 +200,10 @@ def test_any_changed_document_blocks_entire_version(bid, damage):
         other.unlink()
     else:
         other.write_bytes(b"broken docx")
+    flow = state(bid)
+    assert flow["stale"] and flow["review_stale"] and flow["next_action"] == "regenerate"
+    assert not flow["can_review"] and not flow["can_export"]
+    assert "file_changed" in {issue["code"] for issue in flow["issues"]}
     assert export(bid, name)["ok"] is False
     assert review(bid).status_code == 409
 
@@ -490,3 +494,94 @@ def test_filename_sanitization_and_explicit_china_time(bid):
         assert '20261108-183000' in name
         assert all(c not in name for c in '/\\:*?')
         assert len(name.encode('utf-8')) < 255
+
+
+def test_workflow_transitions_and_export_agree(bid):
+    def check(action, can_review, can_export, code=None):
+        flow = state(bid)
+        assert flow["next_action"] == action
+        assert flow["can_review"] is can_review
+        assert flow["can_export"] is can_export
+        assert flow["blockers"] == [issue["message"] for issue in flow["issues"]]
+        if code:
+            assert code in {issue["code"] for issue in flow["issues"]}
+        if flow["generation"]:
+            result = export(bid, flow["generation"]["files"][0])
+            assert result["ok"] is can_export
+            assert result["blocked_by"] == flow["blockers"]
+        return flow
+
+    check("prepare", False, False, "not_generated")
+    generate(bid)
+    first = check("review", True, False, "review_required")
+    assert review(bid).status_code == 200
+    check("export", True, True)
+    c = bid["client"]
+    assert c.put("/api/config/rules/DOC-01", json={"enabled": False}).status_code == 200
+    changed = check("review", True, False, "rules_changed")
+    assert changed["review_stale"] and not changed["stale"] and not changed["exports"]
+    assert review(bid).status_code == 200
+    check("export", True, True)
+    c.patch(bid["url"], json={"deadline": "2030-01-02 09:00"})
+    stale = check("regenerate", False, False, "inputs_changed")
+    assert stale["stale"] and stale["review_stale"]
+    bid["body"]["text"] = "【待补充：营业执照】"
+    generate(bid)
+    new = check("review", True, False, "placeholders")
+    assert new["generation_id"] != first["generation_id"] and new["review"] is None
+    assert review(bid).json()["blocked"] is False
+    check("resolve", True, False, "placeholders")
+
+
+def test_workflow_waits_for_document_tasks_only_and_preserves_confirmation_step(bid):
+    with session() as s:
+        s.get(Project, bid["id"]).trm_confirmed = None
+        s.add(Task(project_id=bid["id"], kind="suggest", status="running"))
+    assert state(bid)["next_action"] == "confirm_trm"
+    generate(bid)
+    with session() as s:
+        s.add(Task(project_id=bid["id"], kind="parse", status="queued"))
+    waiting = state(bid)
+    assert waiting["next_action"] == "wait" and waiting["active_task_id"]
+    assert not waiting["can_review"] and not waiting["can_export"] and not waiting["stale"]
+    assert state(bid, 1)["next_action"] == "wait"
+    with session() as s:
+        s.get(Task, waiting["active_task_id"]).status = "failed"
+    assert state(bid)["next_action"] == "confirm_trm"
+
+
+def test_workflow_never_uses_another_package_or_company_to_allow_export(bid):
+    generate(bid)
+    assert review(bid).status_code == 200
+    assert state(bid)["can_export"]
+    assert state(bid, 1)["next_action"] == "prepare"
+    assert state(bid, 1)["result_key"] != state(bid)["result_key"]
+    url = bid["url"] + "/workflow"
+    other = bid["client"].get(url, params={"profile": "另一家企业"}).json()
+    assert other["pkg_index"] == 0
+    assert other["requested_profile"] == "另一家企业" and other["profile"] == "测试企业"
+    assert other["next_action"] == "prepare"
+    assert other["stale"] and not other["can_review"] and not other["can_export"]
+    assert "profile_mismatch" in {item["code"] for item in other["issues"]}
+    matrix = bid["url"] + "/submission-matrix"
+    own = bid["client"].get(matrix, params={"profile": "测试企业"}).json()
+    different = bid["client"].get(matrix, params={"profile": "另一家企业"}).json()
+    assert own["rows"][0]["generated_file"]
+    assert different["rows"][0]["generated_file"] is None
+    for invalid in (-1, 2):
+        response = bid["client"].get(url, params={"pkg_index": invalid})
+        assert response.status_code == 409 and "采购包" in response.json()["detail"]
+
+
+def test_workflow_decision_ignores_chinese_message_text(bid):
+    from jb_docgen.workflow_status import WorkflowState
+
+    bid["body"]["layout_issue"] = "排版已变化，表格宽度不一致"
+    generate(bid)
+    assert review(bid).status_code == 200
+    flow = state(bid)
+    assert flow["next_action"] == "resolve" and not flow["stale"]
+    assert flow["can_review"] and not flow["can_export"]
+    flow["issues"] = [{"code": "inputs_changed", "message": "new translation"}]
+    flow["can_review"] = False
+    assert WorkflowState.model_validate(flow).next_action == "regenerate"

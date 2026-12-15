@@ -6,12 +6,13 @@ import { api, ProjectDetail } from '../api'
 import ProjectDetailPage from '../pages/ProjectDetailPage'
 import { useAuth } from '../auth'
 import { errorMessage } from '../uiLabels'
-import { packageIndex, ProjectSelection, ProjectView, projectUrl } from '../projectNavigation'
+import { nextProjectAction, packageIndex, projectReady, ProjectSelection, ProjectView, projectUrl } from '../projectNavigation'
 import './ProjectWorkspace.css'
 
 interface Workspace {
   project: ProjectDetail
   profile?: string
+  profilesLoading: boolean
   pkgIndex: number
   setProfile: (value: string) => void
   setPkgIndex: (value: number) => void
@@ -48,7 +49,7 @@ function WorkspaceContent({ id }: { id: string }) {
   const { data: project, error, isLoading } = useQuery({
     queryKey: ['project-detail', id], queryFn: () => api.projectDetail(id), refetchInterval: 5000,
   })
-  const { data: profiles = [], error: profileError, isSuccess: profilesLoaded } = useQuery({ queryKey: ['profiles'], queryFn: api.profiles })
+  const { data: profiles = [], error: profileError, isSuccess: profilesLoaded, isPending: profilesLoading } = useQuery({ queryKey: ['profiles'], queryFn: api.profiles })
   const pkgIndex = packageIndex(params.get('pkg') ?? saved.pkgIndex, project?.package_list.length ?? 0)
   const selectedKey = project?.package_list[pkgIndex]?.result_key
   const requestedProfile = params.get('profile') ?? saved.profile ?? project?.results.generate?.[selectedKey ?? '']?.profile ?? project?.results.qualify?.profile
@@ -70,9 +71,10 @@ function WorkspaceContent({ id }: { id: string }) {
     if (!project || !profilesLoaded) return
     try { sessionStorage.setItem(storageKey, JSON.stringify({ profile, pkgIndex })) } catch { /* URL still preserves the selection. */ }
   }, [storageKey, project, profile, pkgIndex, profilesLoaded])
-  // 把恢复后的选择写入当前 URL，使刷新、复制链接和浏览器前进后退保持一致。
+  // 入口和旧资格链接由 Navigate 一次性带上选择。这里再次写 URL 会覆盖子路由跳转。
+  const redirecting = pathname.replace(/\/$/, '') === `/projects/${id}` || pathname.endsWith('/qualify')
   useEffect(() => {
-    if (!project || !profilesLoaded || (!profile && !project.package_list.length)) return
+    if (redirecting || !project || !profilesLoaded || (!profile && !project.package_list.length)) return
     if ((profile && params.get('profile') !== profile) || params.get('pkg') !== String(pkgIndex)) {
       setParams(current => {
         const next = new URLSearchParams(current)
@@ -81,13 +83,13 @@ function WorkspaceContent({ id }: { id: string }) {
         return next
       }, { replace: true })
     }
-  }, [project, profile, pkgIndex, params, setParams, profilesLoaded])
+  }, [redirecting, project, profile, pkgIndex, params, setParams, profilesLoaded])
   if (error) return <Alert type="error" showIcon message="无法读取项目" description={errorMessage(error)} />
   if (isLoading || !project) return <Spin />
-  const ready = ['parsed', 'confirmed'].includes(project.status)
+  const ready = projectReady(project)
   const active = pathname.endsWith('/trm') ? 'trm' : pathname.endsWith('/qualify') ? 'workbench'
     : pathname.endsWith('/workbench') ? params.get('view') === 'review' ? 'review' : 'workbench' : 'overview'
-  const value = { project, profile, pkgIndex, setProfile: (v: string) => select({ profile: v }),
+  const value = { project, profile, profilesLoading, pkgIndex, setProfile: (v: string) => select({ profile: v }),
     setPkgIndex: (v: number) => select({ pkgIndex: v }), href, selectionLocked, setSelectionLocked }
   return <Context.Provider value={value}>
     <Card size="small" className="project-workspace">
@@ -115,14 +117,17 @@ function WorkspaceContent({ id }: { id: string }) {
           { key: 'review', label: '3. 检查并导出', disabled: !ready }]} />
       <div className="project-workspace-content"><Outlet /></div>
     </section>
-    <Drawer title="项目信息" width="min(1100px, 96vw)" open={detailsOpen} onClose={() => setDetailsOpen(false)} destroyOnClose><ProjectDetailPage /></Drawer>
+    <Drawer title="项目信息" width="min(1100px, 96vw)" open={detailsOpen} onClose={() => setDetailsOpen(false)} destroyOnClose><ProjectDetailPage onNavigate={() => setDetailsOpen(false)} /></Drawer>
   </Context.Provider>
 }
 
 export function ProjectEntry() {
-  const { project, href, pkgIndex } = useProjectWorkspace()
-  if (!['parsed', 'confirmed'].includes(project.status) || ['won', 'lost', 'abandoned'].includes(project.outcome)) return <ProjectDetailPage />
-  return <Navigate replace to={href(project.confirmed ? 'workbench' : 'trm', pkgIndex, project.confirmed ? 'prepare' : undefined)} />
+  const { project, href, pkgIndex, profile, profilesLoading } = useProjectWorkspace()
+  if (profilesLoading && project.confirmed) return <Spin />
+  const resultKey = project.package_list[pkgIndex]?.result_key ?? ''
+  const next = nextProjectAction(project, { resultKey, profile })
+  if (!next.route) return <ProjectDetailPage />
+  return <Navigate replace to={href(next.route, pkgIndex, next.view)} />
 }
 
 export function QualificationRedirect() {

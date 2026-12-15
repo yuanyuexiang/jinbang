@@ -40,20 +40,28 @@ def _as_actor(task_id: str) -> None:
         au.set_actor(t.actor if t else "")
 
 
+def _parse_failed(task_id: str, project_id: str, error: str) -> None:
+    """包括连接初始化和结果落盘失败，避免任务已终止而项目仍显示解析中。"""
+    with session() as s:
+        p, task = s.get(Project, project_id), s.get(Task, task_id)
+        if p is None or task is None or task.status not in pm.ACTIVE_TASK_STATUSES:
+            return
+        p.status, p.error = "failed", error[:2000]
+        task.status, task.message = "failed", f"解析失败: {error}"[:2000]
+
+
 def _run_parse(task_id: str, project_id: str) -> None:
     _as_actor(task_id)
-    _update(task_id, status="running", progress=0.1, message="解压并分类文件")
     with session() as s:
         p = s.get(Project, project_id)
-        p.status = "parsing"
+        task = s.get(Task, task_id)
+        task.status, task.progress, task.message = "running", 0.1, "解压并分类文件"
+        p.status, p.error = "parsing", ""
         zip_path = p.zip_path
     try:
         trm = parse(zip_path, os.path.join(os.path.dirname(zip_path), "unpacked"))
     except Exception as exc:
-        with session() as s:
-            p = s.get(Project, project_id)
-            p.status, p.error = "failed", str(exc)[:2000]
-        _update(task_id, status="failed", message=f"解析失败: {exc}"[:2000])
+        _parse_failed(task_id, project_id, str(exc))
         return
     with session() as s:
         p = s.get(Project, project_id)
@@ -75,9 +83,11 @@ def _run_parse(task_id: str, project_id: str) -> None:
                      + (f"，{len(trm.warnings)} 条信息需要核对" if trm.warnings else "")
                      + (f"，{n_tpl} 套评分标准已保存" if n_tpl else ""),
                      {"packages": pkg_nos, "deadline": p.deadline, "summary": trm.summary(), "warnings": trm.warnings})
-    _update(task_id, status="done", progress=1.0, message=f"采购文件已读取，共 {len(trm.packages)} 个采购包、{len(trm.prenotice)} 项采购重要事项，请核对采购信息。",
-            result={"packages": len(trm.packages), "warnings": trm.warnings})
-
+        task = s.get(Task, task_id)
+        task.status, task.progress = "done", 1.0
+        task.message = (f"采购文件已读取，共 {len(trm.packages)} 个采购包、"
+                        f"{len(trm.prenotice)} 项采购重要事项，请核对采购信息。")
+        task.result = {"packages": len(trm.packages), "warnings": trm.warnings}
 
 
 def run_parse(task_id: str, project_id: str) -> None:
@@ -85,12 +95,12 @@ def run_parse(task_id: str, project_id: str) -> None:
     from jb_store.llm_connections import resolve
 
     from . import config as config_api
-    config_api.install_usage_hook()
     try:
+        config_api.install_usage_hook()
         with jb_llm.using_connection({**resolve(), "project_id": project_id, "task_id": task_id}):
             _run_parse(task_id, project_id)
     except Exception:
-        _update(task_id, status="failed", message="解析任务失败，请检查模型连接及输入文件")
+        _parse_failed(task_id, project_id, "请检查模型连接及输入文件")
 
 
 def _run_generate(task_id: str, project_id: str, profile_name: str, pkg_index: int,

@@ -8,14 +8,24 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .auth import current_actor
-from .models import Project, ProjectEvent
+from .models import Project, ProjectEvent, Task
 
-# 到达的最远阶段（单向前进；回退只会发生在重新解析）
+# 到达的最远阶段。重新解析会清除确认版，历史阶段仍保留。
 STAGES = ["parsed", "confirmed", "qualified", "generated", "reviewed", "submitted"]
 STAGE_CN = {"": "待解析", "parsed": "已解析", "confirmed": "已确认", "qualified": "已自检",
             "generated": "已生成", "reviewed": "已审查", "submitted": "已递交"}
 OUTCOMES = ("", "submitted", "won", "lost", "abandoned")
 OUTCOME_CN = {"": "在投", "submitted": "已递交", "won": "中标", "lost": "未中标", "abandoned": "放弃"}
+ACTIVE_TASK_STATUSES = ("queued", "running")
+DOCUMENT_TASKS = ("parse", "generate")
+
+
+def active_task_id(s: Session, project_id: str, kinds: tuple[str, ...] = ()) -> Optional[str]:
+    """项目内互斥任务。未限定类型时包括资料建议（重新解析需要等待全部任务）。"""
+    query = select(Task.id).where(Task.project_id == project_id, Task.status.in_(ACTIVE_TASK_STATUSES))
+    if kinds:
+        query = query.where(Task.kind.in_(kinds))
+    return s.scalar(query.limit(1))
 
 
 def advance(p: Project, stage: str) -> bool:

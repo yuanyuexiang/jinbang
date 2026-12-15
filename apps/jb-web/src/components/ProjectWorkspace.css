@@ -33,3 +33,9 @@
   .project-workspace-nav { padding-inline: 12px; }
   .project-workspace-content { padding: 12px; }
 }
+
+.workflow-decision ul { margin: 4px 0 0; padding-inline-start: 18px; overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .workflow-decision { flex-wrap: wrap; gap: 8px 0; }
+  .workflow-decision .ant-alert-action { flex-basis: 100%; margin-inline-start: 0; }
+}

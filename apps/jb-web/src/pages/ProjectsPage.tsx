@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Card, Dropdown, Input, Popconfirm, Progress, Segmented, Space, Table, Tag, Typography, Upload, message } from 'antd'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Alert, Button, Card, Dropdown, Input, Popconfirm, Progress, Segmented, Space, Table, Tag, Typography, Upload, message } from 'antd'
 import { ClockCircleOutlined, FileSearchOutlined, InboxOutlined, MoreOutlined, SearchOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import { api, Project } from '../api'
 import { errorMessage, projectStageLabel, taskMessageLabel } from '../uiLabels'
-import { nextProjectAction, projectUrl } from '../projectNavigation'
+import { nextProjectAction, projectReady, projectUrl, taskFinished } from '../projectNavigation'
+import { useTask } from '../useTask'
 
 export const STAGE_COLOR: Record<string, string> = {
   '': 'default', parsed: 'blue', confirmed: 'cyan', qualified: 'geekblue', generated: 'purple', reviewed: 'gold', submitted: 'green',
@@ -29,33 +30,23 @@ export default function ProjectsPage() {
   const [search, setSearch] = useState('')
   const active = scope === 'all' ? undefined : scope === 'active'
   const { data: projects = [], isLoading } = useQuery({ queryKey: ['projects', scope], queryFn: () => api.projects(active), refetchInterval: 5000 })
-  const [task, setTask] = useState<{ id: string; progress: number; message: string; status: string } | null>(null)
-  const timer = useRef<number | null>(null)
+  const upload = useMutation({
+    mutationFn: api.upload,
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['projects'] }) },
+    onError: e => message.error(errorMessage(e)),
+  })
+  const { data: task, error: taskError } = useTask(upload.data?.task_id, 1500)
+  useEffect(() => {
+    if (!task || !taskFinished(task.status)) return
+    void qc.invalidateQueries({ queryKey: ['projects'] })
+    if (task.status === 'done') {
+      message.success('采购文件已读取，请核对采购信息')
+      nav(projectUrl(task.project_id, 'trm'))
+    } else message.error(task.message)
+  }, [task, nav, qc])
 
-  useEffect(() => () => { if (timer.current) window.clearInterval(timer.current) }, [])
-
-  const upload = async (file: File) => {
-    try {
-      const { task_id, id } = await api.upload(file)
-      setTask({ id: task_id, progress: 0, message: '已提交', status: 'queued' })
-      timer.current = window.setInterval(async () => {
-        const t = await api.task(task_id)
-        setTask({ id: t.id, progress: t.progress, message: t.message, status: t.status })
-        if (t.status === 'done' || t.status === 'failed') {
-          if (timer.current) window.clearInterval(timer.current)
-          qc.invalidateQueries({ queryKey: ['projects'] })
-          if (t.status === 'done') { message.success('采购文件已读取，请核对采购信息'); nav(projectUrl(id, 'trm')) }
-          else message.error(t.message)
-        }
-      }, 1500)
-    } catch (e) {
-      message.error(errorMessage(e))
-    }
-    return false
-  }
   const visibleProjects = projects.filter((p) =>
     [p.batch_name, p.batch_no, p.filename, ...p.pkg_nos].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
-  const ready = (r: Project) => ['parsed', 'confirmed'].includes(r.status)
 
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
@@ -65,11 +56,13 @@ export default function ProjectsPage() {
         <div><span className="project-stat-icon teal"><SafetyCertificateOutlined /></span><div><span>已核对采购信息 · 当前列表</span><strong>{isLoading ? '—' : projects.filter((p) => p.confirmed).length}<small>个</small></strong></div></div>
       </div>
       <Card size="small" title="上传采购文件" className="project-import">
-        <Upload.Dragger accept=".zip" beforeUpload={upload} showUploadList={false} style={{ padding: 0 }}>
+        <Upload.Dragger accept=".zip" beforeUpload={file => { upload.mutate(file); return false }} showUploadList={false} style={{ padding: 0 }}>
           <p className="ant-upload-drag-icon" style={{ marginBottom: 4 }}><InboxOutlined /></p>
           <p className="project-import-title">拖入采购文件压缩包，或点击上传</p>
           <p className="project-import-description">上传从采购平台下载的 ZIP 压缩包，支持整批项目或单个采购包，自动识别采购要求和关键日期</p>
         </Upload.Dragger>
+        {upload.isPending && <Typography.Text role="status">正在上传 {upload.variables.name}…</Typography.Text>}
+        {taskError && <Alert showIcon type="warning" message="暂时无法获取解析进度，正在重试" description={errorMessage(taskError)} />}
         {task && (
           <div style={{ marginTop: 12 }}>
             <Progress percent={Math.round(task.progress * 100)} status={task.status === 'failed' ? 'exception' : task.status === 'done' ? 'success' : 'active'} />
@@ -93,21 +86,22 @@ export default function ProjectsPage() {
               </div>
             ) },
             { title: '投标截止', dataIndex: 'deadline', width: 240, render: (v, r) => <DaysLeft days={r.days_left} deadline={v} /> },
-            { title: '阶段', dataIndex: 'stage', width: 150, render: (s: string, r) => r.status === 'failed' ? <Tag color="red">解析失败</Tag> : r.status === 'parsing' || r.status === 'pending' ? <Tag color="processing">解析中</Tag> : <Tag color={STAGE_COLOR[s]}>{projectStageLabel(s) || r.stage_cn}</Tag> },
+            { title: '历史进度', dataIndex: 'stage', width: 150, render: (s: string, r) => r.status === 'failed' ? <Tag color="red">解析失败</Tag> : r.status === 'parsing' || r.status === 'pending' ? <Tag color="processing">解析中</Tag> : <Tag color={STAGE_COLOR[s]}>{projectStageLabel(s) || r.stage_cn}</Tag> },
             { title: '结果', dataIndex: 'outcome', width: 80, render: (o: string, r) => <Tag color={OUTCOME_COLOR[o]}>{r.outcome_cn}</Tag> },
-            { title: '操作', width: 220, render: (_, r) => (
-              <Space size="small">
-                <Button size="small" type="primary" onClick={() => { const next = nextProjectAction(r); nav(projectUrl(r.id, next.route, {}, next.view)) }}>{nextProjectAction(r).label}</Button>
-                <Button size="small" type="link" onClick={() => nav(`/projects/${r.id}`)}>进入项目</Button>
+            { title: '操作', width: 220, render: (_, r) => {
+              const next = nextProjectAction(r)
+              return <Space size="small">
+                <Button size="small" type="primary" onClick={() => nav(projectUrl(r.id, next.route, {}, next.view))}>{next.label}</Button>
+                {next.route && <Button size="small" type="link" onClick={() => nav(projectUrl(r.id))}>进入项目</Button>}
                 <Dropdown trigger={['click']} menu={{ items: [
-                  { key: 'trm', label: r.confirmed ? '查看采购信息' : '核对采购信息', disabled: !ready(r), onClick: () => nav(`/projects/${r.id}/trm`) },
-                  { key: 'prepare', label: '准备投标文件', disabled: !ready(r), onClick: () => nav(`/projects/${r.id}/workbench?view=prepare`) },
+                  { key: 'trm', label: r.confirmed ? '查看采购信息' : '核对采购信息', disabled: !projectReady(r), onClick: () => nav(`/projects/${r.id}/trm`) },
+                  { key: 'prepare', label: '准备投标文件', disabled: !projectReady(r), onClick: () => nav(`/projects/${r.id}/workbench?view=prepare`) },
                 ] }}><Button size="small" type="text" aria-label="更多项目操作" icon={<MoreOutlined />} /></Dropdown>
                 <Popconfirm title="删除项目及其生成的文件？" onConfirm={async () => { await api.deleteProject(r.id); qc.invalidateQueries({ queryKey: ['projects'] }) }}>
                   <Button size="small" danger type="link">删除</Button>
                 </Popconfirm>
               </Space>
-            ) },
+            } },
           ]} />
       </Card>
     </Space>

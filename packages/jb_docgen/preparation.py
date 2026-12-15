@@ -16,7 +16,6 @@ from jb_parser.trm import TRM, PackageTRM
 from jb_store import Task
 from jb_store import projects as pm
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 
 STATS = ('staff_total', 'staff_technical', 'senior_engineers', 'engineers',
          'assistant_engineers', 'technicians', 'staff_as_of', 'staff_source')
@@ -123,8 +122,7 @@ def apply_facts(p, index, cp):
 
 
 def ensure_idle(s, p):
-    if s.scalar(select(Task.id).where(Task.project_id == p.id,
-                Task.kind.in_(['parse', 'generate']), Task.status.in_(['queued', 'running']))):
+    if pm.active_task_id(s, p.id, pm.DOCUMENT_TASKS):
         raise ValueError('解析或生成正在进行，请任务完成后再保存')
 
 
@@ -319,8 +317,7 @@ def state(s, p, index, cp):
         for block in trm.format_blocks
         if any(word in block.title + '\n'.join(block.paragraphs)
                for word in (*REGISTRATION, '股东', '出资比例'))]
-    active_suggestion = s.scalar(select(Task.id).where(Task.project_id == p.id,
-                                Task.kind == 'suggest', Task.status.in_(['queued', 'running'])))
+    active_suggestion = pm.active_task_id(s, p.id, ("suggest",))
     ready = readiness(p, index, cp)
     required = {item['task'] for item in ready['confirmations']}
     formats = '\n'.join(block.title + '\n' + '\n'.join(block.paragraphs) for block in trm.format_blocks)

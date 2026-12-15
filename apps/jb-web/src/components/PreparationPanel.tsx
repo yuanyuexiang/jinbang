@@ -7,7 +7,8 @@ import { api, FactSuggestions, PreparationState, BidMember, Person } from '../ap
 import CompanyFactsFields, { STAT_FIELDS } from './CompanyFactsFields'
 import RelationshipConfirmation from './RelationshipConfirmation'
 import './PreparationPanel.css'
-import { projectUrl } from '../projectNavigation'
+import { projectUrl, taskFinished } from '../projectNavigation'
+import { useTask } from '../useTask'
 
 const LABELS: Record<string, string> = { ...Object.fromEntries(STAT_FIELDS), staff_as_of: '统计日期', staff_source: '统计依据', signed_date: '合同签约日期', shareholders: '股东出资明细' }
 export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSaved, onRepair, onCheck }: {
@@ -24,8 +25,7 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
   const [itemId, setItemId] = useState<string>()
   const members: BidMember[] = Form.useWatch('members', form) ?? []
   const personId = Form.useWatch('person_id', form)
-  const { data: task } = useQuery({ queryKey: ['task', suggestionTask], queryFn: () => api.task(suggestionTask!), enabled: !!suggestionTask,
-    refetchInterval: q => ['done', 'failed'].includes(q.state.data?.status ?? '') ? false : 2000 })
+  const { data: task, error: taskError } = useTask(suggestionTask)
   const result = task?.status === 'done' ? task.result as unknown as FactSuggestions : undefined
   const suggestion = result?.kind === editor?.kind && result?.profile === profile && result?.pkg_index === pkgIndex && (result?.item_id || '') === (itemId || '') ? result : undefined
   useEffect(() => {
@@ -33,7 +33,7 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
   }, [editor, suggestionTask, data?.active_suggestion])
   const editorRef = useRef(editor)
   editorRef.current = editor
-  const suggestionRunning = suggesting || (!!suggestionTask && !['done', 'failed'].includes(task?.status ?? ''))
+  const suggestionRunning = suggesting || (!!suggestionTask && !taskFinished(task?.status))
   const suggestionCache = useRef(new Map<string, string>())
   useEffect(() => {
     if (editor?.kind !== 'registration' || disabled) return
@@ -143,7 +143,8 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
         {['statistics', 'registration', 'performance', 'team'].includes(editor.kind) && <Card size="small" title={editor.kind === 'team' ? 'AI 查找人员证明并推荐岗位' : '1. 已有资料中的相关记录'} extra={<Button loading={suggestionRunning} disabled={disabled || saving || suggestionRunning || (editor.kind === 'performance' && !itemId)} onClick={() => void suggest()}>{suggestionRunning ? '正在整理资料' : suggestion ? '重新查找' : '查找已有资料'}</Button>}>
           <Typography.Paragraph type="secondary">系统先从本企业已有资料提取，来源和页码随建议带入，无需重复查找。多条同名建议请比较日期与原文后选择；不会覆盖已保存记录。{editor.kind === 'team' ? '核实并保存后，仅作为本包人员安排，不自动认定资格通过。' : '核实并保存后才更新企业资料。'}</Typography.Paragraph>
           {editor.kind === 'registration' && <Collapse items={[{ key: 'files', label: '已提供的相关资料（可直接查看原件）', children: <Space direction="vertical">{snapshot.attachments.filter(a => /营业|信用|公示|股东|章程|补充|说明/.test(a.filename)).map(a => <a key={a.id} href={api.attachmentUrl(a.id)} target="_blank" rel="noreferrer">{a.filename}</a>)}<Link to={`/kb/${encodeURIComponent(profile)}?tab=attachments`}>查看附件库或补充资料</Link></Space> }]} />}
-          {suggestionRunning && <Alert type="info" showIcon message="本项目正在整理资料，已接续任务进度。您可以继续核对下方内容，无需重复点击。" />}
+          {taskError && <Alert type="warning" showIcon message="暂时无法获取查找进度，正在重试" description={errorMessage(taskError)} />}
+          {suggestionRunning && !taskError && <Alert type="info" showIcon message="本项目正在整理资料，已接续任务进度。您可以继续核对下方内容，无需重复点击。" />}
           {task && <Alert type={task.status === 'failed' ? 'error' : 'info'} message={task.message} />}
           {result && !suggestion && <Alert type="info" message="其他资料的检索已完成，现在可以开始本项检索。" />}
           {suggestion && <>

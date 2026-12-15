@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Card, Col, Descriptions, Input, Popconfirm, Row, Select, Space, Spin, Table, Tag, Timeline, Typography, message } from 'antd'
 import { api, fmtUtc, ProjectEvent } from '../api'
 import { errorMessage, reviewLevelLabel, taskKindLabel, taskMessageLabel } from '../uiLabels'
+import { packageAction, projectReady, taskActive } from '../projectNavigation'
 import { DaysLeft, OUTCOME_COLOR } from './ProjectsPage'
 import { useProjectWorkspace } from '../components/ProjectWorkspace'
 
@@ -19,12 +20,12 @@ const OUTCOMES = [{ value: '', label: '在投' }, { value: 'submitted', label: '
 const fmt = fmtUtc
 
 /** 项目详情：概览（截止/开标可改、结果、备注）、阶段、各包进度与结果、生成的文件、时间线。 */
-export default function ProjectDetailPage() {
+export default function ProjectDetailPage({ onNavigate }: { onNavigate?: () => void }) {
   const { id = '' } = useParams()
   const nav = useNavigate()
-  const { href } = useProjectWorkspace()
+  const { href, profile, profilesLoading } = useProjectWorkspace()
   const qc = useQueryClient()
-  const { data: p, isLoading } = useQuery({ queryKey: ['project-detail', id], queryFn: () => api.projectDetail(id), refetchInterval: (q) => (q.state.data?.tasks ?? []).some((t) => t.status === 'running' || t.status === 'queued') ? 3000 : false })
+  const { data: p, isLoading } = useQuery({ queryKey: ['project-detail', id], queryFn: () => api.projectDetail(id), refetchInterval: (q) => (q.state.data?.tasks ?? []).some((t) => taskActive(t.status)) ? 3000 : false })
   const [deadline, setDeadline] = useState('')
   const [openTime, setOpenTime] = useState('')
   const [notes, setNotes] = useState('')
@@ -35,15 +36,29 @@ export default function ProjectDetailPage() {
     onSuccess: () => { message.success('已保存'); qc.invalidateQueries({ queryKey: ['project-detail', id] }); qc.invalidateQueries({ queryKey: ['projects'] }) },
     onError: (e) => message.error(errorMessage(e)),
   })
+  const retryParse = useMutation({
+    mutationFn: () => api.reparse(id),
+    onSuccess: () => {
+      message.success('已提交重新解析任务')
+      void qc.invalidateQueries({ queryKey: ['project-detail', id] })
+      void qc.invalidateQueries({ queryKey: ['projects'] })
+      void qc.invalidateQueries({ queryKey: ['trm', id] })
+    },
+    onError: e => message.error(errorMessage(e)),
+  })
   if (isLoading || !p) return <Spin />
 
-  const ready = ['parsed', 'confirmed'].includes(p.status)
+  const ready = projectReady(p)
   const r = p.results
   const timeDirty = deadline !== p.deadline || openTime !== p.open_time
 
   return (
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
-      {p.status === 'failed' && <Alert type="error" showIcon message="解析失败" description={p.error} />}
+      {p.status === 'failed' && <Alert type="error" showIcon message="解析失败" description={p.error}
+        action={<Popconfirm title="使用原采购文件重试？" description="解析成功后，原确认版将存档，新结果需重新核对。"
+          onConfirm={() => retryParse.mutate()}>
+          <Button loading={retryParse.isPending} disabled={p.tasks.some(t => taskActive(t.status))}>重试解析</Button>
+        </Popconfirm>} />}
 
       <Card className="project-detail-overview" size="small" title={<Space>项目时间与备注<Tag color={OUTCOME_COLOR[p.outcome]}>{p.outcome_cn}</Tag></Space>}
         extra={<Space wrap>
@@ -96,9 +111,13 @@ export default function ProjectDetailPage() {
             { title: '生成', width: 150, render: (_, row) => { const g = r.generate?.[row.result_key]; return g ? <Tag color={g.export_blocked ? 'orange' : 'green'}>待补充 {g.todo_count}{g.with_draft ? ' · 含起草' : ''}</Tag> : '—' } },
             { title: '上次文件检查结果', width: 210, render: (_, row) => { const v = r.review?.[row.result_key]; return v ? <Tag>{v.blocked ? '有投标无效风险' : '未发现投标无效风险'} {Object.entries(v.counts).map(([k, n]) => `${reviewLevelLabel(k)}${n}`).join(' ')}</Tag> : '—' } },
             { title: '预估评分', width: 190, render: (_, row) => { const v = r.score?.[row.result_key]; return v ? <span>技术 {v.tech_total ?? '—'}/{v.tech_max} · 商务 {v.biz_total ?? '—'}/{v.biz_max}{v.weighted !== null ? ` · 按权重折算 ${v.weighted}` : ''}</span> : '—' } },
-            { title: '继续办理', width: 140, fixed: 'right', render: (_, row, index) => <Button size="small" disabled={!ready}
-              onClick={() => nav(href(!p.confirmed ? 'trm' : 'workbench', index,
-                r.generate?.[row.result_key] ? 'review' : undefined))}>{!p.confirmed ? '核对信息' : r.generate?.[row.result_key] ? '审阅本包标书' : '准备本包文件'}</Button> },
+            { title: '继续办理', width: 140, fixed: 'right', render: (_, row, index) => {
+              const next = packageAction(p, { resultKey: row.result_key, profile })
+              return <Button size="small" disabled={!ready || profilesLoading} onClick={() => {
+                onNavigate?.()
+                nav(href(next.route, index, next.view))
+              }}>{next.label}</Button>
+            } },
           ]} />
       </Card>
 
@@ -118,7 +137,7 @@ export default function ProjectDetailPage() {
         </Col>
         <Col xs={24} xl={12}>
           <Card size="small" title={`操作记录（${p.events.length}）`} style={{ maxHeight: 480, overflowY: 'auto' }}>
-            {p.tasks.filter((t) => t.status === 'running' || t.status === 'queued').map((t) => (
+            {p.tasks.filter((t) => taskActive(t.status)).map((t) => (
               <Alert key={t.id} type="info" showIcon style={{ marginBottom: 8 }} message={`${taskKindLabel(t.kind)} 进行中 ${Math.round(t.progress * 100)}%`} description={taskMessageLabel(t.message)} />
             ))}
             <Timeline items={p.events.map((e: ProjectEvent) => ({

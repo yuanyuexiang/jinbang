@@ -32,6 +32,7 @@ from . import pick_product
 from .export import export
 from .placeholders import scan_docx
 from .techparams import fill_spec
+from .workflow_status import WorkflowIssue, WorkflowState
 
 
 class WorkflowError(ValueError):
@@ -160,9 +161,13 @@ def artifacts(p: Project) -> dict:
     return (p.results or {}).get("artifacts", {})
 
 
-def latest(p: Project, pkg_index: int) -> Optional[dict]:
+def latest(p: Project, pkg_index: int, profile: str = "") -> Optional[dict]:
+    """先取本包最新版本，再核对企业。不能回退到该企业已被替代的旧版。"""
     matches = [a for a in artifacts(p).values() if a["pkg_index"] == pkg_index]
-    return max(matches, key=lambda a: a["created_at"], default=None)
+    current = max(matches, key=lambda a: a["created_at"], default=None)
+    if profile and current and current["profile"] != profile:
+        return None
+    return current
 
 
 def save_artifact(p: Project, a: dict) -> None:
@@ -179,56 +184,74 @@ def rules_hash(s) -> str:
     return fingerprint({k: v.model_dump() for k, v in settings(s).items()})
 
 
-def source_blockers(s, p: Project, a: dict, out_dir: str, profile: str = "") -> list[str]:
-    reasons = []
+def _project_issues(p: Project, active: Optional[str]) -> list[WorkflowIssue]:
+    issues = []
     if not p.trm_confirmed:
-        reasons.append("采购信息尚未核对，请先核对并保存采购信息")
-    active = s.scalar(select(Task.id).where(Task.project_id == p.id, Task.kind.in_(["parse", "generate"]),
-                                           Task.status.in_(["queued", "running"])).limit(1))
+        issues.append(WorkflowIssue(code="trm_unconfirmed",
+                                    message="采购信息尚未核对，请先核对并保存采购信息"))
     if active:
-        reasons.append("文件正在生成，请等待任务完成")
+        issues.append(WorkflowIssue(code="task_active", message="正在解析或生成文件，请等待任务完成"))
+    return issues
+
+
+def _source_issues(s, p: Project, a: dict, out_dir: str, profile: str,
+                   active: Optional[str]) -> list[WorkflowIssue]:
+    issues = _project_issues(p, active)
     if latest(p, a["pkg_index"])["id"] != a["id"]:
-        reasons.append("此文件已有更新版本，请使用最新生成结果")
+        issues.append(WorkflowIssue(code="superseded", message="此文件已有更新版本，请使用最新生成结果"))
     if profile and profile != a["profile"]:
-        reasons.append("当前企业与生成文件使用的企业不一致，请重新生成")
+        issues.append(WorkflowIssue(code="profile_mismatch",
+                                    message="当前企业与生成文件使用的企业不一致，请重新生成"))
     try:
         _, current_profile, digest = inputs(s, p, a["profile"])
         if digest != a["input_hash"]:
-            reasons.append("采购要求、企业档案或附件已变化，请重新生成后复查")
+            issues.append(WorkflowIssue(code="inputs_changed",
+                                        message="采购要求、企业档案或附件已变化，请重新生成后复查"))
         from .preparation import fact_state, team_blockers
-        for kind, state in fact_state(p, a['pkg_index'], current_profile).items():
-            if state['stale']:
-                reasons.append(('本次授权' if kind == 'authorization' else '项目团队') + '确认已失效，请重新核实')
-        reasons.extend(team_blockers(p, a['pkg_index'], current_profile))
+        for kind, state in fact_state(p, a["pkg_index"], current_profile).items():
+            if state["stale"]:
+                title = "本次授权" if kind == "authorization" else "项目团队"
+                issues.append(WorkflowIssue(code="confirmation_stale",
+                                            message=title + "确认已失效，请重新核实"))
+        for message in team_blockers(p, a["pkg_index"], current_profile):
+            issues.append(WorkflowIssue(code="team_incomplete", message=message))
     except WorkflowError as exc:
-        reasons.append(str(exc))
+        issues.append(WorkflowIssue(code="inputs_missing", message=str(exc)))
     for name, digest in a["files"].items():
         path = Path(out_dir) / name
         if not path.is_file() or file_hash(path) != digest:
-            reasons.append(f"文件缺失或已被修改，请重新生成：{name}")
-    return list(dict.fromkeys(reasons))
+            issues.append(WorkflowIssue(code="file_changed", message=f"文件缺失或已被修改，请重新生成：{name}"))
+    return list({(item.code, item.message): item for item in issues}.values())
 
 
-def blockers(s, p: Project, a: dict, out_dir: str, profile: str = "") -> list[str]:
-    reasons = source_blockers(s, p, a, out_dir, profile)
-    for filename, issues in a.get("layout_issues", {}).items():
+def source_blockers(s, p: Project, a: dict, out_dir: str, profile: str = "") -> list[str]:
+    active = pm.active_task_id(s, p.id, pm.DOCUMENT_TASKS)
+    return [item.message for item in _source_issues(s, p, a, out_dir, profile, active)]
+
+
+def _export_issues(s, p: Project, a: dict, out_dir: str) -> list[WorkflowIssue]:
+    """仅正式导出需要的附加检查。审查、评分和确认响应位置只校验版本来源。"""
+    issues = []
+    for filename, messages in a.get("layout_issues", {}).items():
         kind = "商务文件" if "商务文件" in filename else "技术文件"
-        reasons.extend(f"{kind} · {issue}" for issue in issues)
+        issues.extend(WorkflowIssue(code="layout_issue", message=f"{kind} · {msg}") for msg in messages)
     from .readiness import readiness
     try:
         _, current_profile, _ = inputs(s, p, a["profile"])
-        prepared = readiness(p, a['pkg_index'], current_profile)
-        reasons.extend(x['message'] for x in prepared['confirmations'])
+        prepared = readiness(p, a["pkg_index"], current_profile)
+        issues.extend(WorkflowIssue(code="preparation_incomplete", message=x["message"])
+                      for x in prepared["confirmations"])
     except WorkflowError as exc:
-        reasons.append(str(exc))
+        issues.append(WorkflowIssue(code="inputs_missing", message=str(exc)))
     rep = a.get("review")
     if not rep:
-        reasons.append("当前标书尚未检查，请先检查投标文件")
+        issues.append(WorkflowIssue(code="review_required", message="当前标书尚未检查，请先检查投标文件"))
     else:
         if rep["rules_hash"] != rules_hash(s):
-            reasons.append("文件检查规则已修改，请重新检查标书")
+            issues.append(WorkflowIssue(code="rules_changed", message="文件检查规则已修改，请重新检查标书"))
         if rep["blocked"]:
-            reasons.append("标书存在可能导致投标无效的问题，请修改后重新检查")
+            issues.append(WorkflowIssue(code="review_blocked",
+                                        message="标书存在可能导致投标无效的问题，请修改后重新检查"))
     # 待补充门禁独立于可配置规则，不可通过停用 DOC-01 绕过。
     for name in a["files"]:
         path = Path(out_dir) / name
@@ -236,10 +259,25 @@ def blockers(s, p: Project, a: dict, out_dir: str, profile: str = "") -> list[st
             try:
                 count = len(scan_docx(str(path)))
                 if count:
-                    reasons.append(f"{name} 仍有 {count} 处【待补充】，请核对缺项或起草状态后重新生成")
+                    issues.append(WorkflowIssue(code="placeholders",
+                        message=f"{name} 仍有 {count} 处【待补充】，请核对缺项或起草状态后重新生成"))
             except Exception:
-                reasons.append(f"文件无法读取，请重新生成：{name}")
-    return reasons
+                issues.append(WorkflowIssue(code="file_unreadable", message=f"文件无法读取，请重新生成：{name}"))
+    return issues
+
+
+def _check_version(s, p: Project, a: dict, out_dir: str, profile: str,
+                   active: Optional[str]) -> tuple[bool, list[WorkflowIssue]]:
+    source = _source_issues(s, p, a, out_dir, profile, active)
+    issues = source + _export_issues(s, p, a, out_dir)
+    can_review = not source and not any(item.code == "file_unreadable" for item in issues)
+    return can_review, issues
+
+
+def blockers(s, p: Project, a: dict, out_dir: str, profile: str = "") -> list[str]:
+    active = pm.active_task_id(s, p.id, pm.DOCUMENT_TASKS)
+    _, issues = _check_version(s, p, a, out_dir, profile, active)
+    return [item.message for item in issues]
 
 
 def review_generation(s, p: Project, pkg_index: int, profile: str, out_dir: str) -> dict:
@@ -294,23 +332,27 @@ def scoring_draft(s, p: Project, pkg_index: int, profile: str, task_id: str, out
 
 def workflow_state(s, p: Project, pkg_index: int, profile: str, out_dir: str) -> dict:
     from jb_agents.preflight import generation_issues
-    trm = TRM.model_validate(p.trm_confirmed or p.trm)
+
+    trm = TRM.model_validate(p.trm_confirmed or p.trm or {})
+    if not 0 <= pkg_index < len(trm.packages):
+        raise WorkflowError("所选采购包不存在，请核对采购信息并重新选择")
     preflight = generation_issues(trm, trm.packages[pkg_index])
-    active = s.scalar(select(Task.id).where(Task.project_id == p.id, Task.kind.in_(["generate", "parse"]),
-                                           Task.status.in_(["queued", "running"])).limit(1))
+    active = pm.active_task_id(s, p.id, pm.DOCUMENT_TASKS)
     a = latest(p, pkg_index)
-    if not a:
-        return {"preflight": preflight, "stale": False, "generation_id": None, "generation": None, "review": None,
-                "blockers": ["请先生成文件，再审查和正式导出"], "exports": [], "active_task_id": active,
-                "profile": None}
-    task = s.get(Task, a["id"])
-    reasons = blockers(s, p, a, out_dir, profile)
-    return {"preflight": preflight,
-            "stale": any("已变化" in reason or "不一致" in reason for reason in reasons),
-            "generation_id": a["id"], "generation": task.result if task else None,
-            "review": a.get("review"), "blockers": reasons,
-            "exports": [] if reasons else a.get("exports", []), "active_task_id": active,
-            "profile": a["profile"]}
+    if a:
+        task = s.get(Task, a["id"])
+        can_review, issues = _check_version(s, p, a, out_dir, profile, active)
+    else:
+        task, can_review = None, False
+        issues = _project_issues(p, active)
+        issues.append(WorkflowIssue(code="not_generated", message="请先生成文件，再审查和正式导出"))
+    return WorkflowState(
+        pkg_index=pkg_index, result_key=trm.package_key(pkg_index), requested_profile=profile or None,
+        preflight=preflight, active_task_id=active, profile=a["profile"] if a else None,
+        generation_id=a["id"] if a else None, generation=task.result if task else None,
+        review=a.get("review") if a else None, issues=issues, can_review=can_review,
+        exports=a.get("exports", []) if a and not issues else [],
+    ).model_dump()
 
 
 def formal_export(s, p: Project, filename: str, out_dir: str, want_pdf: bool, force: bool) -> dict:

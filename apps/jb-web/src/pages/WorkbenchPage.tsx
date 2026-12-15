@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Card, Collapse, Empty, Modal, Progress, Select, Space, Switch, Table, Tabs, Tag, Typography, message } from 'antd'
-import { api, fmtUtc, Finding, ItemScore } from '../api'
+import { Alert, Button, Card, Collapse, Empty, Modal, Progress, Select, Space, Spin, Switch, Table, Tabs, Tag, Typography, message } from 'antd'
+import { api, fmtUtc, Finding, ItemScore, WorkflowAction } from '../api'
 import { errorMessage, purchaseWarningLabel, reviewLevelLabel, scoreKindLabel, scoreMethodLabel, taskMessageLabel } from '../uiLabels'
+import { projectView, ProjectView, taskFinished, workbenchControls } from '../projectNavigation'
+import { useTask } from '../useTask'
 import MaterialPicker from '../components/MaterialPicker'
 import PreparationPanel from '../components/PreparationPanel'
 import { useProjectWorkspace } from '../components/ProjectWorkspace'
@@ -15,6 +17,16 @@ const LEVEL: Record<string, string> = { 否决: 'red', 扣分: 'orange', 建议:
 const VERDICT: Record<string, string> = { satisfied: 'green', deviation: 'red', unknown: 'orange', missing: 'default' }
 const VERDICT_CN: Record<string, string> = { satisfied: '满足', deviation: '偏差', unknown: '待确认', missing: '待补充' }
 
+const ACTION_TITLE: Record<WorkflowAction, string> = {
+  wait: '请等待项目任务完成',
+  confirm_trm: '请先核对采购信息',
+  prepare: '请先核对本包投标准备',
+  regenerate: '请更新标书后重新检查',
+  review: '请检查本版投标文件',
+  resolve: '请处理以下问题后再导出',
+  export: '检查已完成，可以导出正式文件',
+}
+
 /** 准备投标文件：起草/生成 → 参数表/待补充 → 检查投标文件 → 预估评分 → 查看提交要求 → 导出。 */
 export default function WorkbenchPage() {
   const { id = '' } = useParams()
@@ -22,26 +34,21 @@ export default function WorkbenchPage() {
   const { profile, pkgIndex, href, selectionLocked, setSelectionLocked } = useProjectWorkspace()
   const [searchParams, setSearchParams] = useSearchParams()
   const qc = useQueryClient()
-  const { data: trm } = useQuery({ queryKey: ['trm', id], queryFn: () => api.trm(id, true) })
   const [withDraft, setWithDraft] = useState(true)
   const [taskId, setTaskId] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [requirementsOpen, setRequirementsOpen] = useState(false)
   const [preview, setPreview] = useState<{ filename?: string; finding?: Finding }>()
-  const { data: flow, refetch: refreshFlow, error: flowError } = useQuery({
+  const { data: flow, refetch: refreshFlow, error: flowError, isPending: loadingFlow } = useQuery({
     queryKey: ['workflow', id, profile, pkgIndex],
     queryFn: () => api.workflow(id, profile ?? '', pkgIndex), refetchInterval: 5000,
   })
   const effectiveTaskId = flow?.active_task_id ?? taskId
-  const { data: task } = useQuery({
-    queryKey: ['task', effectiveTaskId], queryFn: () => api.task(effectiveTaskId!), enabled: !!effectiveTaskId,
-    refetchInterval: (q) => ['done', 'failed'].includes(q.state.data?.status ?? '') ? false : 2000,
-  })
-  const view = searchParams.get('view')
-  const step = view === 'review' ? 2 : view === 'generate' ? 1 : 0
-  const setStep = (value: number) => setSearchParams(current => {
+  const { data: task, error: taskError } = useTask(effectiveTaskId)
+  const step = projectView(searchParams.get('view'))
+  const setStep = (value: ProjectView) => setSearchParams(current => {
     const next = new URLSearchParams(current)
-    next.set('view', value === 2 ? 'review' : value === 1 ? 'generate' : 'prepare')
+    next.set('view', value)
     return next
   }, { replace: true })
   const preparationAnchor = useRef<HTMLDivElement>(null)
@@ -52,29 +59,38 @@ export default function WorkbenchPage() {
     queryFn: () => api.preparation(id, profile!, pkgIndex), enabled: !!profile,
   })
   const readiness = preparation?.readiness
-  const gen = flow?.generation
+  const running = busy || (!!effectiveTaskId && !taskFinished(task?.status))
+  const { generation: gen, review, otherCompany, canReview, canExport } =
+    workbenchControls(flow, profile, running || !!flowError)
+  const historicalReview = flow?.review_stale || flow?.stale
   const generationLabel = gen ? '更新标书' : '生成标书'
   const goToGeneration = () => {
-    setStep(0)
+    setStep('prepare')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
   const [issueCategory, setIssueCategory] = useState<string>()
-  const review = flow?.review
-  const running = busy || (!!effectiveTaskId && !['done', 'failed'].includes(task?.status ?? ''))
   const [score, setScore] = useState<{ items: ItemScore[]; tech_total: number | null; tech_max: number; biz_total: number | null; biz_max: number; weighted: number | null } | null>(null)
-  const [matrix, setMatrix] = useState<{ section: string; seq: string; item: string; channels: string[]; port: string; status: string }[]>([])
-  useEffect(() => { setTaskId(undefined); setScore(null); setMatrix([]); setPreview(undefined); setRequirementsOpen(false) }, [id, profile, pkgIndex])
+  const matrixQuery = useQuery({
+    queryKey: ['submission-matrix', id, profile, pkgIndex, flow?.generation_id],
+    queryFn: () => api.submissionMatrix(id, pkgIndex, profile), enabled: false,
+  })
+  const matrix = matrixQuery.data?.rows ?? []
+  useEffect(() => { setTaskId(undefined); setScore(null); setIssueCategory(undefined); setPreview(undefined); setRequirementsOpen(false) }, [id, profile, pkgIndex])
   useEffect(() => { setSelectionLocked(running); return () => setSelectionLocked(false) }, [running, setSelectionLocked])
   useEffect(() => {
-    if (task?.kind === 'generate' && ['queued', 'running'].includes(task.status)) setStep(1)
-    if (task?.status === 'done' || task?.status === 'failed') {
-      void refreshFlow()
-      if (task?.status === 'done' && task.kind === 'generate') setStep(2)
-      void qc.invalidateQueries({ queryKey: ['trm', id] })
-      void qc.invalidateQueries({ queryKey: ['relationship', id] })
-      void qc.invalidateQueries({ queryKey: ['preparation', id] })
+    if (!task || !taskFinished(task.status)) return
+    void refreshFlow()
+    for (const key of ['trm', 'relationship', 'preparation', 'requirements', 'project-detail', 'qualification']) {
+      void qc.invalidateQueries({ queryKey: [key, id] })
     }
-  }, [task?.status, task?.kind, refreshFlow, qc, id])
+    void qc.invalidateQueries({ queryKey: ['projects'] })
+    // 其他包或其他浏览器发起的任务只刷新状态，不改变当前用户所在的页面。
+    if (task.id === taskId && task.status === 'done') {
+      setTaskId(undefined)
+      if (task.kind === 'generate') setStep('review')
+      if (task.kind === 'parse') nav(href('trm'), { replace: true })
+    }
+  }, [task?.id, task?.status, refreshFlow, qc, id])
 
   const run = async (allowIncomplete = false, draftEnabled = withDraft) => {
     if (selectionLocked || running) return
@@ -84,7 +100,7 @@ export default function WorkbenchPage() {
     try {
       const { task_id } = await api.generate(id, profile, pkgIndex, draftEnabled, allowIncomplete)
       setTaskId(task_id)
-      setStep(1)
+      setStep('generate')
       await refreshFlow()
     } catch (e) { message.error(errorMessage(e)) } finally { setBusy(false) }
   }
@@ -97,17 +113,20 @@ export default function WorkbenchPage() {
   })
   const repair = () => {
     if (running || !readiness || preparationLoading || preparationError) return message.info('请等待准备状态刷新后重试')
-    if (readiness.blockers.length) { setStep(0); return message.warning(`请先核对采购信息：${readiness.blockers.join('；')}`) }
+    if (readiness.blockers.length) { setStep('prepare'); return message.warning(`请先核对采购信息：${readiness.blockers.join('；')}`) }
     Modal.confirm({ title: 'AI 更新标书并检查', okText: readiness.ready ? '开始更新' : '生成待完善草稿', cancelText: '继续准备',
       content: <><p>系统将重新检索已选资料、起草并检查本包商务和技术文件，旧版本保留。</p>{!readiness.ready && <><p>以下安排未完成，新版仍为待完善草稿：</p><ul>{readiness.confirmations.map(x => <li key={x.task}>{taskMessageLabel(x.message)}</li>)}</ul></>}<p>完成后进入审阅步骤；正式导出仍需通过检查。</p></>,
       onOk: () => { setWithDraft(true); return run(!readiness.ready, true) },
     })
   }
   const doReview = async () => {
-    if (!profile) return
+    if (!profile || !canReview) return
     setBusy(true)
-    try { await api.review(id, profile, pkgIndex); await refreshFlow() }
-    catch (e) { message.error(errorMessage(e)) } finally { setBusy(false) }
+    try {
+      await api.review(id, profile, pkgIndex)
+      await refreshFlow()
+      void qc.invalidateQueries({ queryKey: ['requirements', id] })
+    } catch (e) { message.error(errorMessage(e)) } finally { setBusy(false) }
   }
   const doScore = async () => {
     if (!profile) return
@@ -115,10 +134,11 @@ export default function WorkbenchPage() {
     catch (e) { message.error(errorMessage(e)) }
   }
   const doMatrix = async () => {
-    try { setMatrix((await api.submissionMatrix(id, pkgIndex)).rows) }
-    catch (e) { message.error(errorMessage(e)) }
+    const { error } = await matrixQuery.refetch()
+    if (error) message.error(errorMessage(error))
   }
   const doExport = async (fn: string) => {
+    if (!canExport) return
     setBusy(true)
     try {
       const r = await api.exportFile(id, fn)
@@ -131,11 +151,18 @@ export default function WorkbenchPage() {
   return (
     <Space className="workspace-page" direction="vertical" style={{ width: '100%' }} size="middle">
       {flowError && <Alert type="error" message="无法读取当前审查状态" description={errorMessage(flowError)} />}
+      {taskError && <Alert type="warning" showIcon message="暂时无法读取任务进度，正在重试" description={errorMessage(taskError)} />}
+      {task && step !== 'generate' && !taskFinished(task.status) && <Alert type="info" showIcon
+        message={task.kind === 'parse' ? '正在重新读取采购文件' : '本项目正在生成标书'}
+        description={taskMessageLabel(task.message)} />}
+      {task?.status === 'failed' && task.id === taskId && step !== 'generate' && <Alert type="error" showIcon message={taskMessageLabel(task.message)} />}
       {preparationError && <Alert type="error" message="无法读取准备状态，请刷新重试" description={errorMessage(preparationError)} />}
-      {step === 0 && <>
+      {otherCompany && <Alert type="info" showIcon message="本包最新标书属于其他企业"
+        description="如需查看该版本，请切换投标企业。也可以为当前企业准备并生成新的标书。" />}
+      {step === 'prepare' && <>
       {!profile && <Alert type="info" showIcon message="请先选择本次投标企业" />}
       <Card size="small" title={<Space wrap><span>本包投标文件</span>{gen?.version && <Typography.Text type="secondary" style={{ fontSize: 13 }}>第 {gen.version} 版 · {fmtUtc(gen.generated_at)}</Typography.Text>}</Space>} extra={<Space wrap>
-        {gen && <Button disabled={running} onClick={() => setStep(2)}>查看已有文件</Button>}
+        {gen && <Button disabled={running} onClick={() => setStep('review')}>查看已有文件</Button>}
         <Button type="primary" loading={running} disabled={selectionLocked || running || !profile || !readiness || !!preparationError || preparationLoading}
           onClick={() => readiness?.ready ? void run() : readiness?.blockers.length ? nav(href('trm')) : preparationAnchor.current?.scrollIntoView({ behavior: 'smooth' })}>
           {readiness?.ready ? generationLabel : readiness?.blockers.length ? '核对采购信息' : '补充资料'}
@@ -152,8 +179,8 @@ export default function WorkbenchPage() {
       {profile && <QualificationPanel key={`qualification:${id}:${profile}:${pkgIndex}`} disabled={running} />}
       {!!flow?.preflight?.length && <Alert showIcon type={flow.preflight.some(x => x.blocking) ? 'error' : 'warning'} message="采购文件有事项需要核对"
         action={<Button onClick={() => nav(href('trm'))}>前往核对</Button>} description={<Collapse ghost size="small" items={[{ key: 'details', label: '查看原因', children: <ul>{flow.preflight.map((x, i) => <li key={i}>{purchaseWarningLabel(x.message)}</li>)}</ul> }]} />} />}
-      {flow?.stale && <Alert showIcon type="warning" message={running ? "正在处理，请等待标书更新完成" : "资料已更新，标书尚未更新"}
-        description={running ? "处理完成后将刷新文件状态。" : "补齐资料后，点击上方“更新标书”。"} />}
+      {gen && flow?.stale && !running && <Alert showIcon type="warning" message="本版标书已失效"
+        description="请核对本包资料后更新标书。可在“检查并导出”中查看具体原因。" />}
       <div ref={preparationAnchor}>
       {profile && <PreparationPanel key={`preparation:${id}:${profile}:${pkgIndex}`} id={id} profile={profile} pkgIndex={pkgIndex} disabled={running} onRepair={repair} onCheck={() => setRequirementsOpen(true)} onSaved={() => { setScore(null); void refreshFlow() }} />}
       </div>
@@ -166,42 +193,53 @@ export default function WorkbenchPage() {
         <Button disabled={running} onClick={async () => { setBusy(true); try { const result = await api.reparse(id); setTaskId(result.task_id); await refreshFlow() } catch (e) { message.error(errorMessage(e)) } finally { setBusy(false) } }}>重新解析原文件</Button>
       </Space> }]} />
       </>}
-      {step === 1 && <Card title="生成标书">
+      {step === 'generate' && <Card title="生成标书">
         <Typography.Paragraph>使用本包已保存的资料生成商务、技术文件。已有版本会保留，生成后进入审阅。</Typography.Paragraph>
         {task && task.status !== 'done' && <><Progress percent={Math.round(task.progress * 100)} status={task.status === 'failed' ? 'exception' : 'active'} /><Typography.Paragraph>{taskMessageLabel(task.message)}</Typography.Paragraph></>}
         {!running && !readiness?.ready && <Alert type="warning" message="准备状态已变化，请返回准备资料核对，或明确生成待完善草稿。" />}
         <Space>
-          <Button disabled={running} onClick={() => setStep(0)}>返回准备资料</Button>
+          <Button disabled={running} onClick={() => setStep('prepare')}>返回准备资料</Button>
           <Button type="primary" onClick={() => void run()} disabled={running || !profile || !readiness?.ready || !!preparationError || preparationLoading}>{generationLabel}</Button>
-          {gen && <Button disabled={running} onClick={() => setStep(2)}>审阅已有版本</Button>}
+          {gen && <Button disabled={running} onClick={() => setStep('review')}>审阅已有版本</Button>}
         </Space>
       </Card>}
-      <div hidden={step !== 2}>
-      {!gen && <Empty description="尚未生成标书，请先完成准备资料"><Button type="primary" onClick={() => setStep(0)}>前往准备资料</Button></Empty>}
+      <div hidden={step !== 'review'}>
+      {loadingFlow && <Spin />}
+      {!gen && !loadingFlow && !flowError && !running && <Empty description={!profile ? '请先选择本次投标企业' : '当前企业尚未生成本包标书'}>
+        {flow?.next_action === 'confirm_trm'
+          ? <Button type="primary" onClick={() => nav(href('trm'))}>核对采购信息</Button>
+          : <Button type="primary" onClick={goToGeneration}>前往准备资料</Button>}
+      </Empty>}
       {gen && <>
-        <Card size="small" title={<Space wrap><span>本包投标文件</span>{gen?.version && <Typography.Text type="secondary" style={{ fontSize: 13 }}>第 {gen.version} 版 · {fmtUtc(gen.generated_at)}</Typography.Text>}</Space>} extra={<Button disabled={running} onClick={() => setStep(0)}>修改资料并更新</Button>}>
+        <Card size="small" title={<Space wrap><span>本包投标文件</span>{gen?.version && <Typography.Text type="secondary" style={{ fontSize: 13 }}>第 {gen.version} 版 · {fmtUtc(gen.generated_at)}</Typography.Text>}</Space>} extra={<Button disabled={running} onClick={() => setStep('prepare')}>修改资料并更新</Button>}>
           <div className="bid-file-grid">{gen.files.map((f) => <div className="bid-file-summary" key={f}>
             <Typography.Text strong>{/商务/.test(f) ? '商务文件' : /技术/.test(f) ? '技术文件' : f}</Typography.Text>
             <Typography.Paragraph type="secondary" ellipsis={{ tooltip: f }}>{f}</Typography.Paragraph>
             {(gen.summary.layout_issues?.[f] ?? []).map(issue =>
               <Typography.Paragraph key={issue} type="danger">{issue}</Typography.Paragraph>)}
             <Space wrap><Button onClick={() => setPreview({ filename: f })}>查看文件</Button><a href={api.fileUrl(id, f)}>下载草稿</a>
-              <Button disabled={running || !!flowError || !flow || flow.blockers.length > 0} onClick={() => doExport(f)}>导出正式文件</Button></Space>
+              <Button disabled={!canExport} onClick={() => doExport(f)}>导出正式文件</Button></Space>
           </div>)}</div>
           <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
             排版复核请下载草稿，用 WPS 更新整个目录，再核对分页、跨页表格和签章页。
           </Typography.Paragraph>
           {!!flow?.exports.length && <Space direction="vertical" style={{ marginTop: 16 }}>{flow.exports.map(item => <Space wrap key={item.docx}><a href={api.fileUrl(id, item.docx)}>下载正式 Word：{item.docx}</a>{item.pdf && <a href={api.fileUrl(id, item.pdf)}>下载正式 PDF</a>}</Space>)}</Space>}
         </Card>
-        <Card size="small" style={{ marginTop: 16 }} title="文件检查" extra={<Button type="primary" onClick={doReview} loading={running} disabled={!profile || running || flow?.stale}>检查文件{review ? ' / 复查' : ''}</Button>}>
-          {flow?.stale ? <Alert type="warning" message="资料已变化，请先更新标书" action={<Button onClick={goToGeneration}>更新标书</Button>} />
-            : !review ? <Typography.Text type="secondary">检查当前文件的缺项和投标风险，通过后可导出正式文件。</Typography.Text>
-            : <Alert showIcon type={flow?.blockers.length ? 'warning' : 'success'} message={flow?.blockers.length ? '仍有问题需要处理' : '检查已完成，可以导出正式文件'} description={flow?.blockers.length ? <ul>{flow.blockers.map(reason => <li key={reason}>{reason}</li>)}</ul> : undefined} />}
+        <Card size="small" style={{ marginTop: 16 }} title="文件检查" extra={
+          <Button type={canExport ? 'default' : 'primary'} onClick={doReview} disabled={!canReview}>{review ? '重新检查文件' : '检查文件'}</Button>}>
+          {flow && !flowError && <Alert className="workflow-decision" showIcon type={canExport ? 'success' : flow.stale || review ? 'warning' : 'info'}
+            message={flow.next_action ? ACTION_TITLE[flow.next_action] : canExport ? ACTION_TITLE.export : '请核对本版标书'}
+            description={flow.blockers.length > 0 && <ul>{flow.blockers.map((reason, i) => <li key={i}>{reason}</li>)}</ul>}
+            action={flow.next_action === 'confirm_trm'
+              ? <Button onClick={() => nav(href('trm'))}>核对采购信息</Button>
+              : !running && (flow.stale || flow.next_action === 'prepare' || flow.next_action === 'resolve')
+                ? <Button onClick={goToGeneration}>返回准备资料</Button> : undefined}
+          />}
           {gen.generation_mode === 'incomplete_draft' && <Typography.Paragraph type="secondary">本版本为待完善草稿，补齐资料后请更新。</Typography.Paragraph>}
         </Card>
       </>}
       <Collapse style={{ marginTop: 16 }} items={[{ key: 'details', label: '详细核对、评分与提交要求', children: <>
-      <Space wrap style={{ marginBottom: 16 }}><Button onClick={() => setRequirementsOpen(true)}>采购要求与证据</Button><Button onClick={doScore} disabled={!profile || running || flow?.stale}>预估评分</Button><Button onClick={doMatrix}>查看提交要求</Button></Space>
+      <Space wrap style={{ marginBottom: 16 }}><Button onClick={() => setRequirementsOpen(true)}>采购要求与证据</Button><Button onClick={doScore} disabled={!profile || running || !!flowError || (!!flow?.generation_id && !canReview)}>预估评分</Button><Button onClick={doMatrix} loading={matrixQuery.isFetching}>查看提交要求</Button></Space>
       {gen?.llm_connection && <Typography.Text type="secondary">本次使用的 AI 服务：{gen.llm_connection.name} · 模型：{gen.llm_connection.model}</Typography.Text>}
       {gen && (
         <Tabs items={[
@@ -235,7 +273,7 @@ export default function WorkbenchPage() {
                 <Space key={f}>
                   <a href={api.fileUrl(id, f)} target="_blank" rel="noreferrer">下载草稿：{f}</a>
                   <Button size="small" onClick={() => setPreview({ filename: f })}>预览内容</Button>
-                  <Button size="small" disabled={running || !!flowError || !flow || flow.blockers.length > 0} onClick={() => doExport(f)}>正式导出（Word / PDF）</Button>
+                  <Button size="small" disabled={!canExport} onClick={() => doExport(f)}>正式导出（Word / PDF）</Button>
                   <Typography.Text type="secondary">待补充 {(gen.todos[f] ?? []).length} 处</Typography.Text>
                 </Space>
               ))}
@@ -300,8 +338,8 @@ export default function WorkbenchPage() {
       )}
       </> }]} />
       {review && review.findings.length > 0 && (
-        <Card size="small" title={<Space><span>{flow?.stale ? '上次文件问题（历史参考）' : '需要核对的问题'}</span><Tag color={review.blocked ? 'red' : 'green'}>{review.blocked ? '有投标无效风险' : '未发现投标无效风险'}</Tag><Typography.Text type="secondary"></Typography.Text>{Object.entries(review.counts).map(([k, v]) => <Tag key={k} color={LEVEL[k]}>{reviewLevelLabel(k)} {v}</Tag>)}</Space>}>
-          <Table<Finding> size="small" rowKey={(_, i) => String(i)} pagination={{ pageSize: 15 }} dataSource={review.findings}
+        <Card size="small" title={<Space><span>{historicalReview ? '上次文件问题（历史参考）' : '需要核对的问题'}</span>{!historicalReview && <Tag color={review.blocked ? 'red' : 'green'}>{review.blocked ? '有投标无效风险' : '未发现投标无效风险'}</Tag>}{Object.entries(review.counts).map(([k, v]) => <Tag key={k} color={LEVEL[k]}>{reviewLevelLabel(k)} {v}</Tag>)}</Space>}>
+          <Table<Finding> size="small" scroll={{ x: 880 }} rowKey={(_, i) => String(i)} pagination={{ pageSize: 15 }} dataSource={review.findings}
             columns={[
               { title: '级别', dataIndex: 'level', width: 110, render: (v: string) => <Tag color={LEVEL[v]}>{reviewLevelLabel(v)}</Tag> },
               { title: '问题', dataIndex: 'title', width: 220 },

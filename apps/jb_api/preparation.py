@@ -5,6 +5,7 @@ from jb_kb import repo
 from jb_parser.trm import TRM
 from jb_store import Profile, Project, Task, session
 from jb_store import auth as au
+from jb_store import projects as pm
 from sqlalchemy import select
 
 router = APIRouter(prefix='/api/projects/{project_id}/preparation', tags=['preparation'])
@@ -53,7 +54,7 @@ def suggest(project_id: str, kind: str, profile: str, background: BackgroundTask
         if kind == 'performance' and not any(x.id == item_id for x in cp.performances):
             raise HTTPException(404, '请选择具体历史业绩')
         active = s.scalar(select(Task).where(Task.project_id == project_id,
-                          Task.kind == 'suggest', Task.status.in_(['queued', 'running'])))
+                          Task.kind == 'suggest', Task.status.in_(pm.ACTIVE_TASK_STATUSES)))
         request = {'profile': profile, 'pkg_index': pkg_index, 'kind': kind, 'item_id': item_id}
         if active:
             return {'task_id': active.id, 'reused': True,

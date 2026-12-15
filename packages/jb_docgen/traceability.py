@@ -199,11 +199,9 @@ def state(s, p, index, cp, out_dir):
     rows = catalog(p, index)
     records = evidence(s, p, index, cp)
     links = (p.results or {}).get('requirement_links', {}).get(workflow.material_key(index, cp.name), {})
-    artifact = workflow.latest(p, index)
-    if artifact and artifact['profile'] != cp.name:
-        artifact = None
+    artifact = workflow.latest(p, index, cp.name)
     flow = workflow.workflow_state(s, p, index, cp.name, out_dir)
-    generation_stale = flow['stale'] or any('文件缺失或已被修改' in reason for reason in flow['blockers'])
+    generation_stale = flow['stale']
     for row in rows:
         link = links.get(row['id'])
         stale = bool(link and (link.get('basis') != _basis(p, index, row, records, link, artifact)
@@ -221,7 +219,7 @@ def state(s, p, index, cp, out_dir):
             'evidence': [{k: v for k, v in item.items() if k != '_basis'} for item in records.values()],
             'files': list(artifact['files']) if artifact else [], 'generation_id': artifact['id'] if artifact else None,
             'generation_stale': generation_stale, 'review': flow['review'] if artifact else None,
-            'review_stale': bool(flow['review'] and (generation_stale or flow['review'].get('rules_hash') != workflow.rules_hash(s))),
+            'review_stale': flow['review_stale'],
             'blockers': flow['blockers'], 'groups': GROUPS}
 
 

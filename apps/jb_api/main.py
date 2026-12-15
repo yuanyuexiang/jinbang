@@ -124,9 +124,7 @@ def reparse_project(project_id: str, background: BackgroundTasks):
             raise HTTPException(404, "项目不存在")
         if not os.path.isfile(p.zip_path):
             raise HTTPException(409, "原始采购包不存在，请重新上传")
-        active = s.scalar(select(Task.id).where(Task.project_id == project_id,
-                          Task.status.in_(["queued", "running"])))
-        if active:
+        if pm.active_task_id(s, project_id):
             raise HTTPException(409, "项目已有运行任务，请等待完成")
         t = Task(project_id=project_id, kind="parse", actor=au.current_actor())
         s.add(t)
@@ -337,10 +335,7 @@ def generate_docs(project_id: str, profile: str, background: BackgroundTasks, pk
         if prepared['confirmations'] and not allow_incomplete:
             raise HTTPException(409, '请先完成投标准备：' + '；'.join(x['message'] for x in prepared['confirmations'])
                                 + '。如需提前查看，请明确选择“生成待完善草稿”。')
-        active = s.scalar(select(Task.id).where(Task.project_id == project_id,
-                                               Task.kind.in_(["parse", "generate"]),
-                                               Task.status.in_(["queued", "running"])).limit(1))
-        if active:
+        if pm.active_task_id(s, project_id, pm.DOCUMENT_TASKS):
             raise HTTPException(409, "项目已有解析或生成任务，请等待任务完成")
         from jb_docgen.versions import reserve
         version = reserve(s, p, pkg_index)
@@ -399,9 +394,7 @@ def put_relationship(project_id: str, profile: str, data: dict, pkg_index: int =
         p = s.scalar(select(Project).where(Project.id == project_id).with_for_update())
         if not p:
             raise HTTPException(404, "项目不存在")
-        active = s.scalar(select(Task.id).where(Task.project_id == project_id,
-                          Task.kind == "generate", Task.status.in_(["queued", "running"])).limit(1))
-        if active:
+        if pm.active_task_id(s, project_id, ("generate",)):
             raise HTTPException(409, "文件正在生成，请完成后再更新本包事实确认")
         try:
             saved = workflow.save_relationship(p, pkg_index, profile, data, au.current_actor())
@@ -424,12 +417,16 @@ def review_docs(project_id: str, profile: str, pkg_index: int = 0):
             raise HTTPException(409, str(exc)) from exc
 
 
-@app.get("/api/projects/{project_id}/workflow")
+@app.get("/api/projects/{project_id}/workflow", response_model=workflow.WorkflowState)
 def workflow_state(project_id: str, profile: str = "", pkg_index: int = 0):
+    """查询本包最新版本的操作建议和阻断原因。写操作仍会重新校验。"""
     with session() as s:
         p = _get_project(s, project_id)
-        return workflow.workflow_state(s, p, pkg_index, profile,
-                                       os.path.join(UPLOAD_DIR, project_id, "out"))
+        try:
+            return workflow.workflow_state(s, p, pkg_index, profile,
+                                           os.path.join(UPLOAD_DIR, project_id, "out"))
+        except workflow.WorkflowError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
 
 @app.post("/api/projects/{project_id}/price/validate")
@@ -459,7 +456,7 @@ def submission_matrix(project_id: str, profile: str = "", pkg_index: int = 0):
         trm = TRM.model_validate(p.trm_confirmed or p.trm)
         if not 0 <= pkg_index < len(trm.packages):
             raise HTTPException(400, "所选采购包不存在，请重新选择")
-        generation = workflow.latest(p, pkg_index)
+        generation = workflow.latest(p, pkg_index, profile)
     out_dir = os.path.join(UPLOAD_DIR, project_id, "out")
     produced = [name for name in (generation or {}).get("files", {})
                 if os.path.isfile(os.path.join(out_dir, name))]
