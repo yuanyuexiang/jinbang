@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 
 class PrenoticeClause(BaseModel):
@@ -138,6 +138,16 @@ class ScoringRef(BaseModel):
     weight_price: Optional[float] = None
 
 
+class QuoteSpecSource(BaseModel):
+    """批次和标包均精确匹配的物资明细。行号与 materials 一一对应。"""
+    source: str
+    sheet: str
+    rows: list[int]
+    reference: str = ""
+    reference_text: str = ""
+    other_projects: list[str] = Field(default_factory=list)
+
+
 class PackageTRM(BaseModel):
     sub_no: str = ""
     sub_name: str = ""
@@ -147,6 +157,8 @@ class PackageTRM(BaseModel):
     conflicts: list[str] = Field(default_factory=list)
     deposit_yuan: Optional[float] = None
     quote_rows: int = 0
+    quote_spec: Optional[QuoteSpecSource] = None
+    use_quote_spec: bool = False
     project_name: str = ""
     project_unit: str = ""
     scope: str = ""
@@ -162,6 +174,23 @@ class PackageTRM(BaseModel):
     materials: list[Material] = Field(default_factory=list)
     qualification: list[QualificationItem] = Field(default_factory=list)
     spec_docs: list[SpecDoc] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        # 生成、选材和企业确认共用 TRM 指纹。无关的旧包保持原存储结构。
+        data = handler(self)
+        if self.quote_spec is None and not self.use_quote_spec:
+            data.pop("quote_spec", None)
+            data.pop("use_quote_spec", None)
+        return data
+
+    @property
+    def uses_quote_spec(self) -> bool:
+        return bool(
+            self.use_quote_spec and self.quote_spec and not self.conflicts
+            and self.spec_docs and all(sd.reference_only for sd in self.spec_docs)
+            and self.quote_rows == len(self.materials) == len(self.quote_spec.rows) > 0
+        )
 
 
 class TRM(BaseModel):

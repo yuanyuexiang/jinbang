@@ -10,8 +10,16 @@ from pathlib import Path
 import openpyxl
 from docx.table import Table
 
-from . import docx_utils, normalize
-from .trm import TRM, Material, PackageTRM, QualificationItem, SubmissionItem
+from . import docx_utils, extract, normalize
+from .trm import (
+    TRM,
+    Material,
+    PackageTRM,
+    QualificationItem,
+    QuoteSpecSource,
+    SpecDoc,
+    SubmissionItem,
+)
 
 
 def unique_sources(root: str, paths: list[str]) -> list[str]:
@@ -196,24 +204,34 @@ def apply_document(doc, trm: TRM, pkg: PackageTRM) -> None:
             )
 
 
-def apply_quote(path: Path, pkg: PackageTRM) -> None:
+def apply_quote(path: Path, pkg: PackageTRM, batch: str = "", source: str = "") -> QuoteSpecSource | None:
     if not pkg.pkg_name or pkg.materials:
-        return
+        return None
+    label = f"{pkg.sub_no}{pkg.pkg_no}：{pkg.pkg_name}"
+    candidate = None
     book = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
         for sheet in book:
             rows = sheet.values
-            title = "".join(str(c or "") for _ in range(2) for c in next(rows, ()))
-            if f"{pkg.sub_no}{pkg.pkg_no}：{pkg.pkg_name}" not in title:
+            titles = ["".join(str(c or "") for c in next(rows, ())).strip() for _ in range(2)]
+            if label not in "".join(titles):
                 continue
             header = list(next(rows, ()))
             if header[:4] != ["序号", "物资名称", "数量", "单位"]:
                 continue
+            if pkg.materials or candidate:
+                # 保留原报价提取行为，但多张候选表不可用作响应依据。
+                return None
             numbers = []
-            for row in rows:
+            row_numbers = []
+            unnumbered = False
+            for line, row in enumerate(rows, 4):
                 if not row or not str(row[0]).isdigit():
+                    if any(c is not None for c in row[1:4]):
+                        unnumbered = True
                     continue
                 numbers.append(int(row[0]))
+                row_numbers.append(line)
                 if row[1] and row[2] is not None and row[3]:
                     pkg.materials.append(
                         Material(
@@ -227,6 +245,26 @@ def apply_quote(path: Path, pkg: PackageTRM) -> None:
             pkg.quote_rows = len(numbers)
             if len(pkg.materials) != len(numbers) or numbers != list(range(1, len(numbers) + 1)):
                 pkg.conflicts.append("报价表序号不连续或物资名称、数量、单位缺失")
-            return
+            elif (
+                not unnumbered and batch and pkg.sub_no and pkg.pkg_no and titles == [batch, label]
+                and all(m.desc.strip() and m.qty.strip() and m.unit.strip() for m in pkg.materials)
+                and any(re.search(r"规格|型号|技术参数|参数[：:]|图号", m.desc) for m in pkg.materials)
+            ):
+                candidate = QuoteSpecSource(source=source, sheet=sheet.title, rows=row_numbers)
     finally:
         book.close()
+    return candidate
+
+
+def reference_details(root: str, specs: list[SpecDoc], project: str, candidate: QuoteSpecSource) -> None:
+    """同编号的封面和正文会合并，先保留指向采购文件的原句与封面项目差异。"""
+    for spec in sorted(specs, key=lambda sd: sd.n_paragraphs):
+        doc = docx_utils.load(str(Path(root) / spec.source))
+        if not candidate.reference:
+            candidate.reference = spec.source
+            candidate.reference_text = extract.spec_reference_text(doc)
+        for paragraph in doc.paragraphs:
+            text = paragraph.text.strip()
+            match = re.match(r"^项目名称[：:]\s*(.+)", text)
+            if match and project and match[1] != project and match[1] not in candidate.other_projects:
+                candidate.other_projects.append(match[1])

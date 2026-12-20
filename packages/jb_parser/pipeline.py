@@ -115,13 +115,17 @@ def parse_package_dir(root: str, files: list[str], trm: TRM,
 
     if main_rel:
         tender.apply_document(doc, trm, pkg)
+    quote_spec = None
     if pkg.identity_source.endswith("邀请函附件分标及分包表"):
         sheets = manifest.by_category.get(classify.PRICE_SHEET, [])
         pkg.sources[classify.PRICE_SHEET] = sheets
-        for rel in tender.unique_sources(root, sheets):
+        sources = tender.unique_sources(root, sheets)
+        for rel in sources:
             if rel.lower().endswith(".xlsx"):
                 try:
-                    tender.apply_quote(Path(root) / rel, pkg)
+                    candidate = tender.apply_quote(Path(root) / rel, pkg, trm.batch_name, rel)
+                    if len(sources) == 1:
+                        quote_spec = candidate
                 except Exception:
                     trm.warnings.append("报价明细表无法读取，请核对物资清单")
     indexed = []
@@ -151,10 +155,15 @@ def parse_package_dir(root: str, files: list[str], trm: TRM,
     originals = manifest.by_category.get(classify.SPEC_DOC, [])
     if originals:
         pkg.sources[classify.SPEC_DOC] = originals
-    for spec_rel in tender.unique_sources(root, originals):
+    spec_sources = tender.unique_sources(root, originals)
+    for spec_rel in spec_sources:
         sd = extract.extract_spec(os.path.join(root, spec_rel), spec_rel)
         if sd and (sd.reference_only or sd.spec_id or sd.param_rows or sd.n_paragraphs > 10):
             pkg.spec_docs.append(sd)
+    if (quote_spec and not pkg.conflicts and spec_sources and len(pkg.spec_docs) == len(spec_sources)
+            and all(sd.reference_only for sd in pkg.spec_docs)):
+        tender.reference_details(root, pkg.spec_docs, pkg.project_name, quote_spec)
+        pkg.quote_spec = quote_spec
     # 同一规范书正文与封面 docx 都会命中，按 spec_id 去重，保留参数行多的；都无参数表时保留正文长的
     dedup = {}
     for sd in pkg.spec_docs:

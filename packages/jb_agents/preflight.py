@@ -14,10 +14,18 @@ def generation_issues(trm: TRM, pkg: PackageTRM) -> list[dict]:
     for conflict in pkg.conflicts:
         issues.append({'category': '原文件待核对', 'message': conflict, 'code': 'source_conflict',
                        'field': 'sources', 'action': '核对来源，上传整理后的完整文件包', 'blocking': True})
-    if not any(not s.reference_only and (s.n_paragraphs > 10 or s.param_rows) for s in pkg.spec_docs):
+    if pkg.quote_spec and not pkg.uses_quote_spec:
+        issues.append({'category': '技术响应依据待核对', 'code': 'spec_missing',
+                       'field': 'use_quote_spec', 'blocking': True,
+                       'message': f'已找到技术规范附件，正文转引采购文件。本包报价明细有 {pkg.quote_rows} 行物资',
+                       'action': '请在采购信息中核对明细，选择按清单整理技术响应或补交独立规范正文'})
+    elif not pkg.uses_quote_spec and not any(
+        not s.reference_only and (s.n_paragraphs > 10 or s.param_rows) for s in pkg.spec_docs
+    ):
         reference = any(s.reference_only for s in pkg.spec_docs)
         issues.append({'category': '原文件待核对', 'code': 'spec_missing', 'field': 'spec_docs',
-                       'message': '未识别到可响应的技术规范正文' + ('，附件仅指向采购文件' if reference else ''),
+                       'message': ('已找到技术规范附件，正文转引采购文件，未匹配到可供响应的本包明细'
+                                   if reference else '未识别到可响应的技术规范正文'),
                        'action': '请核对项目名称及单独成册的规范正文，补齐后上传完整包', 'blocking': True})
     for warning in trm.warnings:
         issues.append({'category': '招标原件提示', 'message': warning, 'code': 'warning',

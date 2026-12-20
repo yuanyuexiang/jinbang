@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+from pathlib import Path
 
 from jb_agents.preflight import generation_issues
 from jb_parser import parse
@@ -34,9 +35,38 @@ def revision(p):
     return fingerprint([p.trm, p.trm_confirmed, (p.results or {}).get("purchase_draft")])
 
 
+def _quote_scope(trm, pkg):
+    return (trm.batch_name, trm.batch_no, pkg.sub_no, pkg.sub_name, pkg.pkg_no, pkg.pkg_name,
+            pkg.project_name, pkg.sources, pkg.quote_rows, pkg.materials)
+
+
+def _restore_quote_sources(p, trm):
+    """只对旧版转引包回读原件。保留用户核对内容，不写回数据库。"""
+    legacy = [
+        (i, pkg) for i, pkg in enumerate(trm.packages)
+        if "quote_spec" not in pkg.model_fields_set and pkg.quote_rows and pkg.spec_docs
+        and all(sd.reference_only for sd in pkg.spec_docs)
+    ]
+    if not legacy or not p.zip_path or not Path(p.zip_path).is_file():
+        return
+    try:
+        with tempfile.TemporaryDirectory() as dest:
+            fresh = parse(p.zip_path, dest)
+    except Exception:
+        trm.warnings.append("未能回读原包核对报价明细，请检查原件后重新解析")
+        return
+    for i, pkg in legacy:
+        if i >= len(fresh.packages):
+            continue
+        raw = fresh.packages[i]
+        if _quote_scope(trm, pkg) == _quote_scope(fresh, raw) and pkg.spec_docs == raw.spec_docs:
+            pkg.quote_spec = raw.quote_spec
+
+
 def editor(p):
     saved = (p.results or {}).get("purchase_draft")
     trm = TRM.model_validate(saved or p.trm_confirmed or p.trm)
+    _restore_quote_sources(p, trm)
     return {
         "value": trm,
         "draft": bool(saved),
@@ -79,6 +109,7 @@ def preview(p):
             ("spec_docs", "规范及参数"),
             ("qualification", "资格要求"),
             ("materials", "货物清单"),
+            ("quote_spec", "技术响应可用的报价明细"),
             ("conflicts", "原件冲突"),
         ]:
             if getattr(before, key) != getattr(after, key):
@@ -125,6 +156,7 @@ def save(s, p, trm: TRM, token: str, draft: bool):
     if token and token != revision(p):
         raise ValueError("采购信息已有新版本，请刷新后核对，当前编辑未覆盖新版本")
     original = TRM.model_validate(p.trm or p.trm_confirmed)
+    _restore_quote_sources(p, original)
     if len(trm.packages) != len(original.packages):
         raise ValueError("采购包数量与原件不一致，请重新解析")
     for i, pkg in enumerate(trm.packages):
@@ -148,6 +180,12 @@ def save(s, p, trm: TRM, token: str, draft: bool):
 
         if list(map(spec_identity, pkg.spec_docs)) != list(map(spec_identity, source.spec_docs)):
             raise ValueError("规范书须来自原采购包，请补齐后重新上传")
+        if pkg.quote_spec != source.quote_spec or (
+            pkg.quote_spec and _quote_scope(trm, pkg) != _quote_scope(original, source)
+        ):
+            raise ValueError("报价明细或对应的批次、标包与原件不一致，请重新核对")
+        if pkg.use_quote_spec and not pkg.uses_quote_spec:
+            raise ValueError("未能核实本包报价明细，不能用作技术响应依据")
     if draft:
         pm.set_result(p, "purchase_draft", trm.model_dump())
         return

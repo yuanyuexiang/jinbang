@@ -254,8 +254,26 @@ def test_local_material_variants(tmp_path, prefix):
     assert t.key_terms.response_deadline == "2026-12-16 17:00"
     assert t.key_terms.clarify_deadline.startswith("2026-12-16 09:30")
     assert [i["code"] for i in generation_issues(t, p) if i["blocking"]] == ["spec_missing"]
+    assert p.quote_spec and p.quote_spec.rows == list(range(4, 115))
+    assert p.quote_spec.other_projects and p.quote_spec.reference_text == "具体技术规范详见采购文件。"
+    p.use_quote_spec = True
+    assert not [i for i in generation_issues(t, p) if i["blocking"]]
     f = package_files(str(path), p, workdir=str(tmp_path / "files"))
     assert all(carve(f.main_doc, k) is not None for k in ("commercial", "technical"))
+    result = generate(t, p, CompanyProfile(name="测试企业"), str(tmp_path / "out"),
+                      master_docx=f.main_doc, spec_paths=f.spec_docs)
+    assert result.mode["technical"] == "master" and result.export_blocked
+    assert not result.layout_issues
+    document = Document(result.technical_path)
+    response, = [tbl for tbl in document.tables if len(tbl.rows) == 112]
+    assert sum(c.width for c in response.columns) <= min(
+        s.page_width - s.left_margin - s.right_margin for s in document.sections
+    ) + 5 * 635  # Word 按 twip 取整
+    assert "按照技术规范书的要求" in "".join(response._tbl.getprevious().getprevious().itertext())
+    assert "货物组件材料配置表" in "".join(response._tbl.getnext().itertext())
+    assert [row.cells[1].text for row in response.rows[1:]] == [m.desc for m in p.materials]
+    assert all("待补充" in row.cells[-1].text for row in response.rows[1:])
+    assert p.quote_spec.other_projects[0] not in document.element.body.xml
 
 
 @pytest.mark.skipif(SERVICE is None, reason="未提供本地服务包")

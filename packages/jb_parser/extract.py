@@ -148,6 +148,14 @@ def extract_batch_info(doc, filename: str) -> tuple[str, str, str]:
 
 # ---------- 技术规范书：标准技术参数表 ----------
 
+def spec_reference_text(doc) -> str:
+    for paragraph in doc.paragraphs:
+        line = re.sub(r"\s+", "", paragraph.text)
+        if re.search(r"技术规范(?:书)?详见采购文件|^详见采购文件[。.]?$", line):
+            return paragraph.text.strip()
+    return ""
+
+
 def extract_spec(path: str, relpath: str) -> Optional[SpecDoc]:
     try:
         doc = docx_utils.load(path)
@@ -181,9 +189,7 @@ def extract_spec(path: str, relpath: str) -> Optional[SpecDoc]:
                 row=i, name=name, unit=unit, required=required,
                 star=required.startswith("★") or "★" in required[:4]))
     if not sd.param_rows and sd.n_paragraphs <= 20:
-        lines = [re.sub(r"\s+", "", p.text) for p in doc.paragraphs if p.text.strip()]
-        sd.reference_only = any(re.search(r"技术规范(?:书)?详见采购文件|^详见采购文件[。.]?$", line)
-                                for line in lines)
+        sd.reference_only = bool(spec_reference_text(doc))
     return sd
 
 

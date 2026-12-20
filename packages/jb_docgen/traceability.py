@@ -59,6 +59,11 @@ def catalog(p, index):
               for name, value in q.other_reqs.items()),
         ):
             add('qualification', title, text, f'本包资格表 · 条目{i + 1} · {title}', kinds, '')
+    if pkg.uses_quote_spec:
+        source = pkg.quote_spec
+        for seq, (line, item) in enumerate(zip(source.rows, pkg.materials), 1):
+            add('specification', f'物资清单第{seq}项', f'{item.desc} · {item.qty}{item.unit}',
+                f'{source.source} · {source.sheet} · 第{line}行', ('products', 'test_reports'), '')
     for i, spec in enumerate(pkg.spec_docs):
         for j, row in enumerate(spec.param_rows):
             add('specification', ('★ ' if row.star else '') + (row.name or f'第{row.row}行'),

@@ -103,7 +103,8 @@ def qualification_bases(s, p: Project, cp: CompanyProfile) -> dict:
                    for kind in ('certificates', 'personnel', 'performances', 'test_reports')}
         ids = {aid for values in records.values() for item in values for aid in item.get('attachments', [])}
         bases[trm.package_key(index)] = fingerprint({'company': cp.name, 'shared': shared,
-            'package': pkg.model_dump(exclude={'scoring_ref', 'spec_docs', 'materials'}),
+            'package': pkg.model_dump(exclude={'scoring_ref', 'spec_docs', 'materials',
+                                               'quote_spec', 'use_quote_spec'}),
             'records': records, 'attachments': {aid: files.get(aid) for aid in ids}, 'deadline': p.deadline})
     return bases
 
@@ -370,7 +371,7 @@ def review_generation(s, p: Project, pkg_index: int, profile: str, out_dir: str)
     product = pick_product(cp, pkg, a.get("product_model") or None)
     rule_settings = settings(s)
     rep = review(Context(trm=trm, pkg=pkg, profile=cp,
-                         tech_params=[fill_spec(sd, product) for sd in pkg.spec_docs],
+                         tech_params=[fill_spec(sd, product) for sd in pkg.spec_docs if not sd.reference_only],
                          docx_todos=todos, doc_texts=texts, blank_tables=blank,
                          open_date=(p.open_time or trm.key_terms.bid_open_time
                                     or p.deadline or trm.key_terms.bid_deadline or "")[:10] or None),

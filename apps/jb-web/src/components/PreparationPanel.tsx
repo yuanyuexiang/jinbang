@@ -68,6 +68,9 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
     if (kind === 'statistics') form.setFieldsValue(Object.fromEntries([...STAT_FIELDS.map(x => x[0]), 'staff_as_of', 'staff_source'].map(k => [k, data.profile[k]])))
     if (kind === 'registration') form.setFieldsValue({ registration: data.profile.registration ?? {}, shareholders: data.profile.shareholders ?? [] })
     if (['authorization', 'team', 'commercial'].includes(kind)) form.setFieldsValue(data.facts[kind]?.confirmation?.data ?? (kind === 'team' ? { members: [], arrival_commitment: false } : {}))
+    if (kind === 'commercial' && data.facts.commercial?.stale && data.quote_items?.length) {
+      form.setFieldValue('quote_basis_confirmed', false)
+    }
     if (kind === 'team' && !data.facts.team?.confirmation?.data.members?.length) form.setFieldValue('arrival_commitment', false)
   }
   useEffect(() => {
@@ -129,7 +132,7 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
         <Space direction="vertical" style={{ width: '100%' }}>
           <Tag color="orange">{t.status}</Tag>
           {t.current_notes?.map((note, i) => <Typography.Text key={i} type="secondary">{taskMessageLabel(note)}</Typography.Text>)}
-          <Button disabled={disabled} onClick={() => open(t.id)}>完善{t.id === 'team' ? '团队安排' : '资料'}</Button>
+          <Button disabled={disabled} onClick={() => open(t.id)}>{t.id === 'commercial' && data?.quote_items?.length ? '填写技术响应及声明' : t.id === 'team' ? '完善团队安排' : '完善资料'}</Button>
         </Space>
       </Card>)}
     </div>

@@ -22,6 +22,7 @@ from jb_parser.trm import TRM, PackageTRM
 from .commercial import deviation
 from .evidence import certificates_for, general_certificates, insert_credit, insert_scans
 from .placeholders import todo
+from .quote_response import append_quote_response
 from .techparams import TechParamResult, deviation_rows, fill_spec
 from .techparams import star_text as _star
 
@@ -38,7 +39,7 @@ def append_spec_responses(doc, anchor_el, ctx, section_level: int = 1,
     from . import master as M
     from .spec_response import append_spec
     paths = [(sd, ctx.spec_paths.get(sd.spec_id) or ctx.spec_paths.get(sd.source)) for sd in ctx.pkg.spec_docs]
-    paths = [(sd, p) for sd, p in paths if p]
+    paths = [(sd, p) for sd, p in paths if p and not sd.reference_only]
     if not paths:
         return anchor_el
     last = (M.insert_heading_after(doc, anchor_el, "技术规范书逐条响应", level=section_level)._p
@@ -340,7 +341,8 @@ def build_technical(ctx: GenContext, out_path: str) -> tuple[str, list[TechParam
     # 1. 技术偏差表（汇总所有规范书的偏差）
     _h(d, "技术偏差表", 1)
     all_dev: list[dict] = []
-    for sd in p.spec_docs:
+    specs = [sd for sd in p.spec_docs if not sd.reference_only]
+    for sd in specs:
         r = fill_spec(sd, ctx.product)
         results.append(r)
         all_dev += deviation_rows(r)
@@ -370,7 +372,9 @@ def build_technical(ctx: GenContext, out_path: str) -> tuple[str, list[TechParam
 
     # 3. 技术特性参数表（逐本规范书）
     _h(d, "技术特性参数表", 1)
-    for sd, r in zip(p.spec_docs, results):
+    if p.uses_quote_spec:
+        append_quote_response(d, d.paragraphs[-1]._p, ctx)
+    for sd, r in zip(specs, results):
         _h(d, f"技术规范书 {sd.spec_id or sd.title}", 2)
         if not sd.structured:
             _p(d, "（非结构化技术规范：以下为逐项响应，另以附件形式上传）")

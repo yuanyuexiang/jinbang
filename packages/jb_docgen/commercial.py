@@ -9,6 +9,9 @@ from jb_kb.expiry import _parse
 from jb_kb.selection import select_profile
 from pydantic import BaseModel, ConfigDict, Field
 
+from .quote_response import quote_gaps, quote_items
+from .techparams import FORBIDDEN
+
 TAX = {"general": "一般纳税人证明", "small": "小规模纳税人证明", "preference": "税率优惠证明"}
 PROOFS = {
     "registry_proof": "股权公示截图",
@@ -24,6 +27,8 @@ class Commercial(BaseModel):
     source: str = Field(min_length=1, max_length=1000)
     business_deviation: str = ""
     technical_deviation: str = ""
+    quote_basis_confirmed: bool = Field(default=False, strict=True)
+    quote_responses: dict[str, str] = Field(default_factory=dict)
     same_bid: str = ""
     name_change: str = ""
     tax: Literal["", "general", "small", "preference"] = ""
@@ -95,6 +100,13 @@ def validity_issue(cert, deadline):
 
 
 def validate_evidence(data, profile, selection, owned, trm, pkg):
+    keys = {item["key"] for item in quote_items(pkg)}
+    if set(data.get("quote_responses", {})) - keys or (data.get("quote_basis_confirmed") and not keys):
+        raise ValueError("技术响应与当前物资清单不符，请刷新后重新核对")
+    for item in quote_items(pkg):
+        value = data.get("quote_responses", {}).get(item["key"], "").strip().rstrip("。.")
+        if value in FORBIDDEN:
+            raise ValueError(f"物资清单第{item['seq']}项请填写具体型号或技术参数")
     if data["signed_on"]:
         date.fromisoformat(data["signed_on"])
     selected = {c.id: c for c in select_profile(profile, selection).certificates if c.id}
@@ -127,8 +139,8 @@ def validate_evidence(data, profile, selection, owned, trm, pkg):
             raise ValueError(f"{cert.name}：{problem}")
 
 
-def pending(formats, data, items):
-    gaps = []
+def pending(formats, data, items, pkg=None):
+    gaps = quote_gaps(pkg, data) if pkg else []
     for token, key, label in [
         ("商务偏差", "business_deviation", "商务偏差"),
         ("技术偏差", "technical_deviation", "技术偏差"),

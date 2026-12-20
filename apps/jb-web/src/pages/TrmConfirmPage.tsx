@@ -4,12 +4,42 @@ import { useBeforeUnload, useBlocker, useNavigate, useParams } from 'react-route
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useProjectWorkspace } from '../components/ProjectWorkspace'
 import {
-  Alert, Button, Card, Collapse, Drawer, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Spin, Table, Tabs, Tag, Typography, message,
+  Alert, Button, Card, Checkbox, Collapse, Drawer, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Spin, Table, Tabs, Tag, Typography, message,
 } from 'antd'
 import { api, KeyTerms, PackageTRM, TRM } from '../api'
 import SourceDocument from '../components/DocumentReader'
 
 const { Text } = Typography
+
+function QuoteSpecReview({ pkg, index, onChange }: {
+  pkg: PackageTRM; index: number; onChange: (pkg: PackageTRM) => void
+}) {
+  const source = pkg.quote_spec
+  if (!source) return null
+  const file = (path: string) => path.split(/[\\/]/).pop()
+  return <Alert showIcon type={pkg.use_quote_spec ? 'info' : 'warning'}
+    message="已识别技术规范附件，正文指向采购文件"
+    description={<Space direction="vertical" style={{ width: '100%' }}>
+      <div>{file(source.reference)} 写明“{source.reference_text}”
+        {!!source.other_projects.length && <Text strong> 附件标注的项目“{source.other_projects.join('、')}”与本包不同，请核对。</Text>}
+      </div>
+      <Collapse size="small" items={[{
+        key: 'materials', label: `核对本包 ${pkg.quote_rows} 行物资 · ${file(source.source)} / ${source.sheet}`,
+        children: <Table size="small" rowKey="seq" pagination={{ pageSize: 8, showSizeChanger: false }}
+          dataSource={pkg.materials.map((m, i) => ({ ...m, seq: i + 1, line: source.rows[i] }))}
+          columns={[
+            { title: '序号', dataIndex: 'seq', width: 65 }, { title: '原表行号', dataIndex: 'line', width: 85 },
+            { title: '物资名称及规格要求（原文）', dataIndex: 'desc' },
+            { title: '数量', dataIndex: 'qty', width: 70 }, { title: '单位', dataIndex: 'unit', width: 60 },
+          ]} />,
+      }]} />
+      <Checkbox id={`purchase-${index}-use_quote_spec`} checked={pkg.use_quote_spec}
+        onChange={e => onChange({ ...pkg, use_quote_spec: e.target.checked })}>
+        按本包报价明细整理技术响应草稿
+      </Checkbox>
+      <Text type="secondary">在下一步“本包声明与证明”中核实依据并逐项填写我方响应。若另有单独成册的规范，请补齐后上传完整包。</Text>
+    </Space>} />
+}
 
 /** 未识别（None）的字段高亮，提醒人工补录；LLM 填充的字段打标。 */
 function Missing({ v }: { v: unknown }) {
@@ -92,8 +122,8 @@ function PackagePanel({ pkg, index, onChange }: { pkg: PackageTRM; index: number
         ) },
         ...pkg.spec_docs.map((sd, si) => ({
           key: `s${si}`,
-          label: <>技术规范书 {sd.spec_id || sd.title}（参数 {sd.param_rows.length} 行，重点要求 {sd.param_rows.filter((r) => r.star).length} 项）{sd.reference_only ? <Tag color="orange">仅有转引，缺正文</Tag> : !sd.structured && <Tag style={{ marginLeft: 8 }}>按附件逐项响应</Tag>}</>,
-          children: (
+          label: <>技术规范书 {sd.spec_id || sd.title} {sd.reference_only ? <Tag color="orange">转引采购文件</Tag> : <>（参数 {sd.param_rows.length} 行，重点要求 {sd.param_rows.filter((r) => r.star).length} 项）{!sd.structured && <Tag style={{ marginLeft: 8 }}>按附件逐项响应</Tag>}</>}</>,
+          children: sd.reference_only ? <Text style={{ overflowWrap: 'anywhere' }}>{pkg.quote_spec?.reference_text} {sd.source}</Text> : (
             <Table size="small" rowKey="row" pagination={{ pageSize: 20 }} dataSource={sd.param_rows}
               columns={[
                 { title: '序号', dataIndex: 'row', width: 50 },
@@ -162,7 +192,8 @@ export default function TrmConfirmPage() {
   if (isLoading || !trm || !data) return <Spin />
 
   const pkg = trm.packages[pkgIndex]
-  const pending = data.issues[pkgIndex]?.filter(i=> i.blocking && i.code !== 'missing_field') ?? []
+  const pending = data.issues[pkgIndex]?.filter(i => i.blocking && i.code !== 'missing_field' && i.field !== 'use_quote_spec') ?? []
+  const needsBasis = !!pkg?.quote_spec && !pkg.use_quote_spec
   const missing = [['批次名称',trm.batch_name],['采购编号',trm.batch_no],['分标名称',pkg?.sub_name],['包号',pkg?.pkg_no]].filter(([,v])=>!v?.trim())
   const save = async (continueToQualification = false) => {
     setSaving(true)
@@ -177,6 +208,7 @@ export default function TrmConfirmPage() {
         qc.invalidateQueries({ queryKey: ['qualification', id] }),
         qc.invalidateQueries({ queryKey: ['workflow', id] }),
         qc.invalidateQueries({ queryKey: ['preparation', id] }),
+        qc.invalidateQueries({ queryKey: ['requirements', id] }),
       ])
       message.success(continueToQualification ? '采购信息已确认' : '草稿已暂存，尚未替换确认版')
       if (continueToQualification) nav(href('workbench', pkgIndex, 'prepare'))
@@ -189,6 +221,7 @@ export default function TrmConfirmPage() {
       <Space wrap style={{ justifyContent: 'space-between', width: '100%' }}><Text type="secondary">系统已从原件提取，核对即可，有误再修改。未知留空，原件写明无限价时填“无”。</Text><Space wrap><Button onClick={() => setSourceOpen(true)}>查看采购原文</Button><Button href={api.sourceArchiveUrl(id)}>下载原包核对附件</Button></Space></Space>
       {trm.warnings.length > 0 && <Collapse items={[{ key: 'warnings', label: `有 ${trm.warnings.length} 条提取提醒，展开核对`, children: <ul>{trm.warnings.map((warning, i) => <li key={i}>{purchaseWarningLabel(warning)}</li>)}</ul> }]} />}
       {data.draft && <Alert message="正在编辑暂存草稿，生成仍使用已确认版本" type="info" showIcon />}
+      {pkg?.quote_spec && <QuoteSpecReview pkg={pkg} index={pkgIndex} onChange={next => setPkg(pkgIndex, next)} />}
       {missing.length > 0 && <Alert type="error" showIcon message={'还需补录 · '+missing.map(r=>r[0]).join('、')} action={<Button onClick={()=>setTab(!trm.batch_name.trim()||!trm.batch_no.trim()?'kt':'pk')}>定位字段</Button>}/>}
       {pending.map(i=><Alert key={i.message} showIcon type="error" message={i.message} description={i.action+'。上传将新建项目，保留原记录。'} action={<Button onClick={()=>nav('/')}>补交完整包</Button>}/>)}
       <div><Tabs activeKey={tab} onChange={setTab} items={[
@@ -238,7 +271,7 @@ export default function TrmConfirmPage() {
       <Card size="small" className="confirmation-actions workflow-footer">
         <Space wrap>
           <Input aria-label="修正依据" placeholder="修正依据（原件、页码或澄清记录）" value={trm.review_basis} onChange={e=>setTrm({...trm,review_basis:e.target.value})}/>
-          <Button type="primary" disabled={!!missing.length || !!pending.length} loading={saving} onClick={() => save(true)}>确认并准备投标文件</Button>
+          <Button type="primary" disabled={!!missing.length || !!pending.length || needsBasis} loading={saving} onClick={() => save(true)}>确认并准备投标文件</Button>
           <Button disabled={saving} onClick={() => save()}>暂存草稿</Button>
           <Text type="secondary">确认后用于资格检查、标书生成和审查。更换包身份需重新选择材料。</Text>
         </Space>

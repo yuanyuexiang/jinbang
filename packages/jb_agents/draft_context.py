@@ -32,6 +32,8 @@ def requirement_sources(trm: TRM, pkg: PackageTRM,
         sources[f"req-rejection-{i}"] = f"{rule.category} {rule.aspect}：{rule.text}"
     sources["req-terms"] = trm.key_terms.model_dump_json(exclude_none=True)
     for i, spec in enumerate(pkg.spec_docs):
+        if spec.reference_only:
+            continue
         for row in spec.param_rows:
             sources[f"req-param-{i}-{row.row}"] = (
                 f"{spec.title} {'★' if row.star else ''}{row.name}：{row.required} {row.unit}"

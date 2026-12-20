@@ -16,6 +16,8 @@ def draft_service_responses(pkg, paths, facts, llm, draft: Draft, on_progress=No
     fact_sources = {m.group(1): line for line in facts.splitlines()
                     for m in [_SRC.search(line)] if m}
     for spec_index, spec in enumerate(pkg.spec_docs):
+        if spec.reference_only:
+            continue
         path = paths.get(spec.spec_id) or paths.get(spec.source)
         if not path:
             continue

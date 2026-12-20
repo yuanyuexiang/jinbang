@@ -359,6 +359,19 @@ def _param_records(sd, r: TechParamResult) -> list[dict]:
 
 def _fill_params(doc, ctx: GenContext, results: list[TechParamResult]):
     """填技术特性参数表；返回参数区最后一个元素（规范书逐条响应接在其后）。"""
+    if ctx.pkg.uses_quote_spec:
+        from .quote_response import append_quote_response
+
+        heading = M.find_paragraph(doc, r"^(?:\d+[.．、])?技术特性参数表")
+        if heading is None:
+            heading = M.insert_heading_after(doc, M.last_body_element(doc), "技术特性参数表", level=2)
+        anchor = heading._p
+        following = anchor.getnext()
+        if following is not None and following.tag == qn("w:p"):
+            text = M.norm(Paragraph(following, doc._body).text)
+            if re.match(r"^按照技术规范书的要求[，,]逐条进行响应", text):
+                anchor = following
+        return append_quote_response(doc, anchor, ctx)
     specs = list(zip(ctx.pkg.spec_docs, results))
     tpl = M.find_table(doc, ["要求值", "保证值"]) or M.find_table(doc, ["需求值", "保证值"])
     if tpl is None:
@@ -677,7 +690,7 @@ def _insert_drafts(doc, ctx: GenContext) -> None:
 
 def _technical_headings(doc) -> None:
     """将母版中明确的技术章节标为标题，供目录及分页使用。"""
-    topics = ("技术偏差表", "业绩文件", "项目团队情况", "对项目的理解", "工作规划描述",
+    topics = ("技术偏差表", "技术特性参数表", "业绩文件", "项目团队情况", "对项目的理解", "工作规划描述",
               "履约能力及质量保证措施", "服务承诺", "采购文件", "资质业绩凭证单", "工期响应表", "其他")
     for paragraph in doc.paragraphs:
         if _major_heading(paragraph, M.norm(paragraph.text)):
@@ -722,7 +735,7 @@ def build_technical(ctx: GenContext, master_path: str, out_path: str) -> tuple[b
     forms.letters(doc, ctx)
     forms.supplements(doc, ctx)
     M.fill_all(doc, _subs(ctx))
-    results = [fill_spec(sd, ctx.product) for sd in ctx.pkg.spec_docs]
+    results = [] if ctx.pkg.uses_quote_spec else [fill_spec(sd, ctx.product) for sd in ctx.pkg.spec_docs]
     _fill_deviation(doc, results, ctx)
     last = _fill_params(doc, ctx, results)
     dedicated = M.find_paragraph(doc, r"^\d+[.．、].*采购文件.*技术规范书.*其他应提交")

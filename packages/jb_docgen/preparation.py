@@ -19,6 +19,7 @@ from jb_store import projects as pm
 from pydantic import BaseModel, ConfigDict, Field
 
 from .commercial import Commercial, pending, score_items, validate_evidence
+from .quote_response import quote_items
 
 STATS = ('staff_total', 'staff_technical', 'senior_engineers', 'engineers',
          'assistant_engineers', 'technicians', 'staff_as_of', 'staff_source')
@@ -62,7 +63,7 @@ def group_for(message: str) -> str:
         return 'system'
     if any(w in message for w in ('人员关系', '关系说明')):
         return 'relationship'
-    if any(w in message for w in ('偏差核对', '同标同包', '三方约定', '更名', '纳税人', '商务评分', '股权截图')):
+    if any(w in message for w in ('偏差核对', '同标同包', '三方约定', '更名', '纳税人', '商务评分', '股权截图', '物资清单')):
         return 'commercial'
     if '被授权人' in message or '法定代表人' in message:
         return 'authorization'
@@ -267,6 +268,8 @@ def _requirements(path, mtime, size, package_json):
     with tempfile.TemporaryDirectory(prefix='jb-preparation-') as folder:
         files = package_files(path, package, workdir=folder)
         sources, _ = requirement_sources(TRM(), package, files.spec_docs)
+        if package.uses_quote_spec:
+            return sources, []
         roles = []
         for spec_path in dict.fromkeys(files.spec_docs.values()):
             for table in Document(spec_path).tables:
@@ -370,7 +373,7 @@ def state(s, p, index, cp):
     required = {item['task'] for item in ready['confirmations']}
     commercial = groups['commercial']
     commercial['current_notes'] = pending(formats, facts['commercial']['confirmation']['data']
-        if commercial['complete'] else {}, business_items)
+        if commercial['complete'] else {}, business_items, trm.packages[index])
     if commercial['current_notes']:
         commercial['complete'] = False
         commercial['status'] = '待核对本包声明或证明' if not facts['commercial']['stale'] else '资料有变化，需重新确认'
@@ -389,6 +392,7 @@ def state(s, p, index, cp):
     for kind, group in groups.items():
         group['required'] = kind in required or bool(group['items'])
     return {'business_items': business_items, 'financial_years': trm.financial_years,
+            'quote_items': quote_items(trm.packages[index]),
             'selected_certificates': selection.certificates, 'active_suggestion': active_suggestion,
             'registration_requirements': registration_requirements,
             'readiness': ready, 'revision': revision, 'profile': cp.model_dump(), 'facts': facts,

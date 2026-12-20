@@ -32,7 +32,7 @@ def readiness(p, index, profile):
     commercial = facts['commercial']
     data = (commercial['confirmation']['data']
             if commercial['confirmation'] and not commercial['stale'] else {})
-    gaps = pending(formats, data, score_items(trm, pkg))
+    gaps = pending(formats, data, score_items(trm, pkg), pkg)
     if commercial['stale'] or gaps:
         message = '资料已变化，请重新核对' if commercial['stale'] else '请核对' + '、'.join(gaps[:4])
         confirmations.append({'task': 'commercial', 'title': '本包声明与证明', 'message': message})

@@ -98,7 +98,7 @@ def r_param_unknown_star(ctx: Context) -> list[Finding]:
 
 def r_unstructured_spec(ctx: Context) -> list[Finding]:
     """非 9999 结构化规范书须在投标工具以附件逐项响应 → 提醒人工。"""
-    us = [s for s in ctx.pkg.spec_docs if not s.structured]
+    us = [s for s in ctx.pkg.spec_docs if not s.structured and not s.reference_only]
     return [_f("SG-17", "需人工", "非结构化技术规范须以附件形式逐项响应",
                f"{len(us)} 本非 9999 规范（{', '.join(s.spec_id for s in us)}）须在投标工具以附件上传逐项响应",
                "技术文件", "案例11(3)")] if us else []

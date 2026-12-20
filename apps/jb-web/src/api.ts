@@ -87,6 +87,8 @@ export interface ScoringRef {
   weight_biz: number | null; weight_tech: number | null; weight_price: number | null
 }
 export interface PackageTRM {
+  quote_spec?: { source: string; sheet: string; rows: number[]; reference: string; reference_text: string; other_projects: string[] } | null
+  use_quote_spec?: boolean
   identity_source?: string; sources?: Record<string, string[]>; pkg_name?: string; deposit_yuan?: number; quote_rows?: number; duration_text?: string
   sub_no: string; sub_name: string; pkg_no: string; project_name: string; project_unit: string; scope: string
   budget_yuan: number | null; max_price: string; duration_days: number | null; price_mode: string
@@ -158,6 +160,7 @@ export interface PreparationReadiness {
   blockers: string[]; confirmations: { task: string; title: string; message: string }[]; warnings: string[]; ready: boolean
 }
 export interface PreparationState {
+  quote_items?: { key: string; seq: number; line: number; desc: string; qty: string; unit: string }[]
   business_items: { key: string; element: string; group: string; content: string; source: string }[]
   selected_certificates: string[] | null
   financial_years: number[]
