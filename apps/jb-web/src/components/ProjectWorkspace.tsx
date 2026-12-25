@@ -1,13 +1,13 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { Navigate, Outlet, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { CalendarOutlined, DownOutlined, UpOutlined } from '@ant-design/icons'
-import { Alert, Button, Card, Drawer, Select, Space, Spin, Tabs, Typography } from 'antd'
-import { api, ProjectDetail } from '../api'
+import { Alert, Button, Card, Drawer, Select, Space, Spin, Typography } from 'antd'
+import { api, PreparationState, ProjectDetail, WorkflowState } from '../api'
 import ProjectDetailPage from '../pages/ProjectDetailPage'
 import { useAuth } from '../auth'
 import { errorMessage } from '../uiLabels'
-import { nextProjectAction, packageIndex, projectReady, ProjectSelection, ProjectView, projectUrl } from '../projectNavigation'
+import { nextProjectAction, packageIndex, projectReady, ProjectSelection, ProjectView, projectSteps, projectUrl } from '../projectNavigation'
 import BidSchedule, { DeadlineBadge } from './BidSchedule'
 import { useDashboardReturn } from '../dashboard/DashboardHistory'
 import './ProjectWorkspace.css'
@@ -16,6 +16,9 @@ interface Workspace {
   project: ProjectDetail
   profile?: string
   profilesLoading: boolean
+  hasProfiles: boolean
+  workflow: UseQueryResult<WorkflowState, Error>
+  preparationQuery: UseQueryResult<PreparationState, Error>
   pkgIndex: number
   setProfile: (value: string) => void
   setPkgIndex: (value: number) => void
@@ -51,7 +54,7 @@ function WorkspaceContent({ id }: { id: string }) {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [scheduleOpen, setScheduleOpen] = useState(false)
   const [selectionLocked, setSelectionLocked] = useState(false)
-  const { data: project, error, isLoading } = useQuery({
+  const { data: project, error, isLoading, refetch } = useQuery({
     queryKey: ['project-detail', id], queryFn: () => api.projectDetail(id), refetchInterval: 5000,
   })
   const { data: profiles = [], error: profileError, isSuccess: profilesLoaded, isPending: profilesLoading } = useQuery({ queryKey: ['profiles'], queryFn: api.profiles })
@@ -89,21 +92,45 @@ function WorkspaceContent({ id }: { id: string }) {
       }, { replace: true })
     }
   }, [redirecting, project, profile, pkgIndex, params, setParams, profilesLoaded])
-  if (error) return <Alert type="error" showIcon message="无法读取项目" description={errorMessage(error)} />
+  const route = pathname.replace(/\/$/, '').split('/').pop()
+  const inWorkbench = route === 'workbench'
+  const active = route === 'trm' ? 'trm' : inWorkbench ? params.get('view') === 'review' ? 'review' : 'prepare' : 'overview'
+  // 文件检查会读取版本与文件内容，仅在办理文件时轮询，核对页使用项目已有记录。
+  const workflow = useQuery({
+    queryKey: ['workflow', id, profile, pkgIndex],
+    queryFn: async () => {
+      const result = await api.workflow(id, profile ?? '', pkgIndex)
+      if ((result.requested_profile != null && result.requested_profile !== profile)
+        || (result.pkg_index != null && result.pkg_index !== pkgIndex)
+        || (selectedKey && result.result_key && result.result_key !== selectedKey)) {
+        throw new Error('投标企业或采购包已变化，请重新选择后重试')
+      }
+      return result
+    },
+    enabled: inWorkbench && !!project && !profilesLoading,
+    refetchInterval: inWorkbench ? 5000 : false,
+  })
+  const preparationQuery = useQuery({
+    queryKey: ['preparation', id, profile, pkgIndex],
+    queryFn: () => api.preparation(id, profile!, pkgIndex),
+    enabled: inWorkbench && !!project && !!profile,
+  })
+  if (!project && error) return <Alert type="error" showIcon message="无法读取项目" description={errorMessage(error)}
+    action={<Button onClick={() => void refetch()}>重试</Button>} />
   if (isLoading || !project) return <Spin />
   const ready = projectReady(project)
-  const active = pathname.endsWith('/trm') ? 'trm' : pathname.endsWith('/qualify') ? 'workbench'
-    : pathname.endsWith('/workbench') ? params.get('view') === 'review' ? 'review' : 'workbench' : 'overview'
-  const value = { project, profile, profilesLoading, pkgIndex, setProfile: (v: string) => select({ profile: v }),
+  const steps = projectSteps(project, { resultKey: selectedKey ?? '', profile },
+    inWorkbench ? workflow.data : undefined, inWorkbench && workflow.isError,
+    inWorkbench && !preparationQuery.error ? preparationQuery.data : undefined)
+  const value = { project, profile, profilesLoading, hasProfiles: !!profiles.length || !!profileError, workflow, preparationQuery, pkgIndex, setProfile: (v: string) => select({ profile: v }),
     setPkgIndex: (v: number) => select({ pkgIndex: v }), href, selectionLocked, setSelectionLocked }
   return <Context.Provider value={value}>
     <Card size="small" className="project-workspace">
       <div className="project-workspace-heading">
-        <div><Space size={[8, 4]} wrap>
-          <Typography.Text type="secondary">{project.batch_no || '读取中'} · 投标截止 {project.deadline}</Typography.Text>
+        <Space size={[8, 4]} wrap>
+          <Typography.Text type="secondary">{project.batch_no && `${project.batch_no} · `}投标截止 {project.deadline}</Typography.Text>
           <DeadlineBadge value={project.deadline} />
         </Space>
-          <Typography.Title level={1}>{project.batch_name || project.filename}</Typography.Title></div>
         <Space wrap className="project-workspace-buttons">
           {active !== 'overview' && <Button icon={<CalendarOutlined />} aria-expanded={scheduleOpen}
             aria-controls="project-bid-schedule" onClick={() => setScheduleOpen(open => !open)}>
@@ -112,25 +139,33 @@ function WorkspaceContent({ id }: { id: string }) {
           <Button onClick={dashboard.go}>{dashboard.label}</Button>
           <Button onClick={() => setDetailsOpen(true)}>项目信息</Button></Space>
       </div>
+      <Typography.Title level={1}>{project.batch_name || project.filename}</Typography.Title>
       <div className="project-workspace-selection">
         <div><label htmlFor="project-company">本次投标企业</label><Select id="project-company" placeholder="选择企业档案" value={profile}
           disabled={selectionLocked} onChange={value.setProfile} options={profiles.map(p => ({ value: p.name, label: p.name }))} /></div>
         <div><label htmlFor="project-package">当前采购包</label><Select id="project-package" value={project.package_list.length ? pkgIndex : undefined}
           disabled={selectionLocked || !ready} onChange={value.setPkgIndex} placeholder="采购包尚未读取"
-          options={project.package_list.map((p, i) => ({ value: i, label: `${p.sub_no} ${p.pkg_no} · ${p.project_name || p.sub_name || '采购包'}` }))} /></div>
+          options={project.package_list.map((p, i) => ({ value: i, label: `${p.sub_no || ''} ${p.pkg_no || '第 ' + (i + 1) + ' 包'} · ${p.project_name || p.sub_name || '名称待核对'}`.trim() }))} /></div>
       </div>
       {active !== 'overview' && <div id="project-bid-schedule" hidden={!scheduleOpen}>
         {scheduleOpen && <BidSchedule project={project} />}
       </div>}
+      {error && <Alert type="warning" showIcon message="项目状态暂未刷新，已保留当前页面" description={errorMessage(error)}
+        action={<Button onClick={() => void refetch()}>重试</Button>} />}
       {profileError && <Alert type="error" message="无法读取企业档案" description={errorMessage(profileError)} />}
       {!profileError && requestedProfile && !profile && profiles.length > 0 && <Alert type="warning" message="原选择的企业已不可用，请重新选择" />}
     </Card>
     <section className="project-workspace-panel">
-      <Tabs className="project-workspace-nav" activeKey={active} onChange={key => nav(href(key === 'overview' ? '' : key === 'review' ? 'workbench' : key,
-        pkgIndex, key === 'review' ? 'review' : key === 'workbench' ? 'prepare' : undefined))}
-        items={[{ key: 'trm', label: '1. 核对采购信息', disabled: !ready },
-          { key: 'workbench', label: '2. 准备投标文件', disabled: !ready },
-          { key: 'review', label: '3. 检查并导出', disabled: !ready }]} />
+      <nav className="project-workspace-nav" aria-label="投标办理步骤">
+        {steps.map(({ key, title, status }, index) => (
+          <button type="button" key={key} disabled={!ready || selectionLocked}
+            aria-current={active === key ? 'step' : undefined}
+            onClick={() => { if (key !== active) nav(key === 'trm' ? href('trm') : href('workbench', pkgIndex, key)) }}>
+            <span className="workspace-step-number">{index + 1}</span>
+            <span className="workspace-step-label">{title}<small>{status}</small></span>
+          </button>
+        ))}
+      </nav>
       <div className="project-workspace-content"><Outlet /></div>
     </section>
     <Drawer title="项目信息" width="min(1100px, 96vw)" open={detailsOpen} onClose={() => setDetailsOpen(false)} destroyOnClose><ProjectDetailPage onNavigate={() => setDetailsOpen(false)} /></Drawer>

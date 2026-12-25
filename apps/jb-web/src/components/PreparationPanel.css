@@ -20,5 +20,60 @@
   .preparation-member-remove { margin-top: 0; justify-self: end; }
 }
 
-.preparation-task-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; align-items: start; }
-.preparation-completed { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; }
+.preparation-checklist .ant-card-head-title { white-space: normal; }
+.preparation-count {
+  font-size: 13px;
+  font-weight: 500;
+  color: #47628a;
+  white-space: nowrap;
+}
+.preparation-task {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 8px;
+  border-bottom: 1px solid #e6ecf6;
+}
+.preparation-task:first-child { padding-top: 4px; }
+.preparation-task-main { min-width: 0; overflow-wrap: anywhere; }
+.preparation-task-title {
+  display: flex;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  color: #506585;
+  font-size: 13px;
+}
+.preparation-task-title strong { font-size: 15px; color: #193256; }
+.preparation-task-title .ant-tag { margin: 0; }
+.preparation-task-notes { margin-top: 6px; color: #405777; }
+.preparation-task-notes summary { color: #1a56bd; cursor: pointer; width: fit-content; font-size: 13px; }
+.preparation-task-notes ul { margin: 4px 0; padding-left: 20px; }
+.preparation-task > .ant-btn-default { color: #1a56bd; background: #f1f6ff; border-color: #d7e6fb; }
+.preparation-task > .ant-btn-default:disabled { color: #617494; background: #f5f7fa; }
+.preparation-links {
+  display: flex;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f6f9fe;
+}
+.preparation-drawer-title { overflow-wrap: anywhere; }
+.preparation-drawer-title .ant-tag { margin-inline-start: 8px; }
+.preparation-drawer-title small { display: block; font-size: 13px; font-weight: 400; color: #52698a; margin-top: 4px; }
+.preparation-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 24px;
+}
+.preparation-editor > * { min-width: 0; }
+@media (max-width: 650px) {
+  .preparation-task { flex-wrap: wrap; padding-inline: 0; gap: 8px; }
+  .preparation-task > .ant-btn { margin-inline-start: auto; }
+  .preparation-editor .ant-card-head-title { white-space: normal; }
+  .preparation-editor .ant-card-head-wrapper { gap: 6px; flex-wrap: wrap; padding-block: 6px; }
+  .preparation-editor .ant-card-head-title { flex-basis: 120px; }
+}

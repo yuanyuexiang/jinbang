@@ -11,7 +11,7 @@ import './RequirementsPanel.css'
 const STATUS = { unlinked: ['未关联', 'default'], linked: ['已关联，待核对', 'blue'], confirmed: ['已人工核对', 'green'], stale: ['关联需复核', 'orange'] }
 const KIND: Record<string, string> = { certificates: '证照', personnel: '人员', performances: '业绩', financials: '财务', products: '产品', test_reports: '检测报告' }
 
-export default function RequirementsPanel() {
+export default function RequirementsPanel({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
   const { id = '' } = useParams()
   const { profile, pkgIndex, href, selectionLocked } = useProjectWorkspace()
   const [params, setParams] = useSearchParams()
@@ -33,6 +33,7 @@ export default function RequirementsPanel() {
   const { data: preview, isLoading: previewLoading, error: previewError } = useQuery({
     queryKey: ['document-preview', id, profile, pkgIndex, filename, data?.generation_id],
     queryFn: () => api.documentPreview(id, profile!, pkgIndex, filename!), enabled: !!row && !!filename && !!profile, retry: false })
+  useEffect(() => () => onDirtyChange(false), [onDirtyChange, row?.id])
   useEffect(() => {
     if (!row) return
     setLinkRevision(row.link_revision)
@@ -55,6 +56,7 @@ export default function RequirementsPanel() {
         response: filename && blockId && preview?.generation_id ? { filename, block_id: blockId, generation_id: preview.generation_id } : null, note, confirmed })
       await qc.invalidateQueries({ queryKey: ['requirements', id] })
       message.success('关联已保存；人工核对记录不代表整份投标文件已通过审查')
+      onDirtyChange(false)
       focus()
     } catch (e) { message.error(errorMessage(e)) } finally { setSaving(false) }
   }
@@ -99,8 +101,8 @@ export default function RequirementsPanel() {
       ]} />
       {params.get('requirement') && !row && <Alert type="warning" message="这条要求已变化或不属于当前包，请从当前清单重新选择" />}
     </Card>
-    <Drawer open={!!row} width="94vw" title={row?.title} destroyOnClose onClose={() => focus()}
-      footer={<div className="requirement-footer"><Typography.Text type="secondary">仅关联本包当前选材与当前生成版本；最终导出仍需通过本版本审查。</Typography.Text><Space><Button onClick={() => focus()}>取消</Button><Button type="primary" loading={saving} disabled={selectionLocked || (!!filename && (!blockId || !preview))} onClick={save}>保存关联与核对记录</Button></Space></div>}>
+    <Drawer open={!!row} width="94vw" title={row?.title} destroyOnClose onClose={() => { if (!saving) focus() }}
+      footer={<div className="requirement-footer"><Typography.Text type="secondary">仅关联本包当前选材与当前生成版本；最终导出仍需通过本版本审查。</Typography.Text><Space><Button disabled={saving} onClick={() => focus()}>取消</Button><Button type="primary" loading={saving} disabled={selectionLocked || (!!filename && (!blockId || !preview))} onClick={save}>保存关联与核对记录</Button></Space></div>}>
       {row && <div className="requirement-columns">
         <div><Typography.Title level={5}>1. 采购要求与原文</Typography.Title><Typography.Text type="secondary">{row.source}</Typography.Text><p className="requirement-original">{row.text}</p>
           {row.group === 'scoring' && <Alert showIcon type="info" message={row.bid_proofs?.length ? '本包装入的证明 · ' + row.bid_proofs.join('、') : row.checked ? '本包已核对，无需另附证明' : '请在文件填写资料的“本包声明与证明”中选择本项随附证明'} />}
@@ -109,23 +111,23 @@ export default function RequirementsPanel() {
         <div><Typography.Title level={5}>2. 证明材料与人工核对</Typography.Title>
           {row.status === 'stale' && <Alert type="warning" showIcon message="材料或生成版本已变化，请重新核对关联" style={{ marginBottom: 12 }} />}
           <Typography.Paragraph type="secondary">以下是本包已选资料，并不表示已满足这条要求。请选择真正支持本条要求的材料。</Typography.Paragraph>
-          <Select mode="multiple" aria-label="关联证明材料" placeholder="选择证明材料" value={evidenceIds} onChange={values => { setEvidenceIds(values); setConfirmed(false) }} optionFilterProp="label"
+          <Select mode="multiple" aria-label="关联证明材料" placeholder="选择证明材料" value={evidenceIds} onChange={values => { if (saving) return; onDirtyChange(true); setEvidenceIds(values); setConfirmed(false) }} optionFilterProp="label"
             options={data.evidence.map(e => ({ value: e.id, label: `${KIND[e.kind]} · ${e.title}` }))} />
           {evidenceIds.map(key => { const item = data.evidence.find(e => e.id === key); return <Card size="small" key={key} style={{ marginTop: 12 }} title={item?.title || '已取消选用或已删除的材料'}>
             {item?.attachments.length ? item.attachments.map(a => <div key={a.id}><a href={api.attachmentUrl(a.id)} target="_blank" rel="noreferrer">{a.filename}</a></div>) : <Typography.Text type="secondary">未关联可查看的附件，请核对记录依据。</Typography.Text>}
           </Card> })}
           <Space wrap style={{ marginBlock: 12 }}><Button onClick={() => nav(`${href('workbench', pkgIndex, 'prepare')}&task=${row.evidence_kinds.includes('personnel') ? 'team' : row.evidence_kinds.includes('performances') ? 'performance' : 'registration'}`)}>处理本包准备事项</Button>
             <Button onClick={() => nav(`/kb/${encodeURIComponent(profile)}?tab=${row.evidence_kinds[0] || 'attachments'}&returnTo=${encodeURIComponent(`${href('workbench', pkgIndex, 'prepare')}&requirement=${row.id}`)}`)}>查看企业资料</Button></Space>
-          <Input.TextArea aria-label="本条核对依据" rows={4} maxLength={5000} showCount placeholder="记录本条适用性、证据依据或尚需解决的问题" value={note} onChange={e => { setNote(e.target.value); setConfirmed(false) }} />
-          <Checkbox style={{ marginTop: 18 }} checked={confirmed} disabled={data.generation_stale && !!filename} onChange={e => setConfirmed(e.target.checked)}>我已核对本条要求与所关联的证据、响应</Checkbox>
+          <Input.TextArea aria-label="本条核对依据" rows={4} maxLength={5000} showCount placeholder="记录本条适用性、证据依据或尚需解决的问题" value={note} onChange={e => { if (saving) return; onDirtyChange(true); setNote(e.target.value); setConfirmed(false) }} />
+          <Checkbox style={{ marginTop: 18 }} checked={confirmed} disabled={data.generation_stale && !!filename} onChange={e => { if (!saving) { onDirtyChange(true); setConfirmed(e.target.checked) } }}>我已核对本条要求与所关联的证据、响应</Checkbox>
           {row.link.actor && <Typography.Paragraph type="secondary">上次记录：{row.link.actor} · {fmtUtc(row.link.updated_at)}</Typography.Paragraph>}
         </div>
         <div><Typography.Title level={5}>3. 文件响应与审阅</Typography.Title>
           {data.generation_stale && <Alert type="warning" message="生成输入已变化，旧文件仅供参考，请更新标书后重新定位" style={{ marginBottom: 12 }} />}
-          <Select allowClear aria-label="选择响应文件" placeholder="选择本包当前生成文件" value={filename} onChange={value => { setFilename(value); setBlockId(undefined); setConfirmed(false) }} options={data.files.map(f => ({ value: f, label: f }))} />
+          <Select allowClear aria-label="选择响应文件" placeholder="选择本包当前生成文件" value={filename} onChange={value => { if (saving) return; onDirtyChange(true); setFilename(value); setBlockId(undefined); setConfirmed(false) }} options={data.files.map(f => ({ value: f, label: f }))} />
           {filename && <Typography.Paragraph style={{ marginTop: 8 }}><a href={api.fileUrl(id, filename)} target="_blank" rel="noreferrer">下载此版 Word 核对原版式</a></Typography.Paragraph>}
           {previewLoading && <Spin />}{previewError && <Alert type="error" message="响应文件无法读取" description={errorMessage(previewError)} />}
-          {preview && filename && <DocumentReader document={preview} selected={blockId} onSelect={value => { setBlockId(value); setConfirmed(false) }} />}
+          {preview && filename && <DocumentReader document={preview} selected={blockId} onSelect={value => { if (saving) return; onDirtyChange(true); setBlockId(value); setConfirmed(false) }} />}
           {!data.files.length && <Empty description="尚无本企业、本包的生成版本，可先关联材料" />}
           <Typography.Paragraph type="secondary" style={{ marginTop: 16 }}>本版本审查：{!data.review ? '尚未检查' : data.review_stale ? '已有审查记录已失效，请更新或复查' : data.review.blocked ? '存在需处理问题' : '未发现自动否决项，仍需人工审阅'}。规则审查为整份文件结果，不自动等于本条要求已通过。</Typography.Paragraph>
           <Button onClick={() => nav(href('workbench', pkgIndex, 'review'))}>进入本版本审阅与导出</Button>

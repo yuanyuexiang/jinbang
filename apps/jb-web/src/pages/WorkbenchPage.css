@@ -1,0 +1,36 @@
+.bid-review { display: flex; flex-direction: column; gap: 14px; min-width: 0; overflow-wrap: anywhere; }
+.bid-next { background: #f1f6fe; border: 1px solid #d1e3ff; color: #445d7c; padding: 14px 18px; border-radius: 10px; line-height: 1.65; overflow-wrap: anywhere; }
+.bid-next[data-tone="warning"] { background: #fff9ee; border-color: #f4deb4; color: #75531f; }
+.bid-next[data-tone="success"] { background: #edf9f4; border-color: #bde6d2; color: #166346; }
+.bid-next h2 { font-size: 16px; margin: 0; color: #192f4f; font-weight: 600; }
+.bid-decision { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; }
+.bid-decision > div:first-child { flex: 1 1 300px; }
+.bid-decision .ant-btn { max-width: 100%; height: auto; white-space: normal; min-height: 35px; }
+.bid-decision .ant-space-item { min-width: 0; }
+.bid-version { font-size: 13px; }
+.bid-reasons, .bid-plans { margin-top: 6px; }
+.bid-reasons summary { cursor: pointer; width: fit-content; }
+.bid-reasons ul { margin: 6px 0 0; padding-inline-start: 18px; }
+.bid-anchor { scroll-margin-top: 86px; }
+.bid-anchor:focus { outline: none; }
+.bid-file-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.bid-file-summary { padding: 14px 16px; border: 1px solid #dce5f0; border-radius: 10px; min-width: 0; }
+.bid-file-title { display: flex; gap: 8px; align-items: center; margin-bottom: 5px; font-size: 15px; }
+.bid-file-title .anticon { color: #235fdc; font-size: 19px; }
+.review-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.review-filter > .ant-input-affix-wrapper { max-width: 255px; margin-left: auto; }
+.review-findings .ant-table-cell { overflow-wrap: anywhere; }
+@media (max-width: 940px) {
+  .bid-file-grid { grid-template-columns: minmax(0, 1fr); }
+  .review-filter > .ant-input-affix-wrapper { margin-left: 0; max-width: 100%; }
+}
+@media (max-width: 700px) {
+  .bid-next, .bid-file-summary { padding: 12px; }
+  .bid-file-summary .ant-btn { padding-inline: 8px; }
+  .bid-review .ant-alert { flex-wrap: wrap; gap: 8px 0; }
+  .bid-review .ant-alert-action { margin-inline-start: 0; }
+  .bid-review .ant-collapse .ant-collapse-content-box { padding-inline: 8px; }
+  .bid-review .ant-space-item { min-width: 0; max-width: 100%; }
+}
+.review-issue { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding-block: 6px; }
+.review-issue > * { max-width: 100%; overflow-wrap: anywhere; }

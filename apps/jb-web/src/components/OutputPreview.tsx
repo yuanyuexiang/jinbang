@@ -5,11 +5,11 @@ import { api, Finding } from '../api'
 import { errorMessage } from '../uiLabels'
 import { DocumentReader } from './DocumentReader'
 
-export default function OutputPreview({ id, profile, pkgIndex, files, filename, finding, onClose }: {
-  id: string; profile: string; pkgIndex: number; files: string[]; filename?: string; finding?: Finding; onClose: () => void
+export default function OutputPreview({ id, profile, pkgIndex, generationId, files, filename, finding, onClose }: {
+  id: string; profile: string; pkgIndex: number; generationId?: string | null; files: string[]; filename?: string; finding?: Finding; onClose: () => void
 }) {
   const [chosen, setChosen] = useState(filename || (files.length === 1 ? files[0] : undefined))
-  const { data, isLoading, error } = useQuery({ queryKey: ['document-preview', id, profile, pkgIndex, chosen],
+  const { data, isLoading, error } = useQuery({ queryKey: ['document-preview', id, profile, pkgIndex, chosen, generationId],
     queryFn: () => api.documentPreview(id, profile, pkgIndex, chosen!), enabled: !!chosen, retry: false })
   const matches = finding?.location && data ? data.blocks.filter(block => block.text.replace(/\s/g, '').includes(finding.location.replace(/\s/g, ''))) : []
   return <Drawer title={finding ? '对照文件核查问题' : '查看本版本文件内容'} open width="min(1100px, 96vw)" onClose={onClose} destroyOnClose>

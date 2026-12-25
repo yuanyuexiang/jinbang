@@ -5,7 +5,7 @@ import ts from 'typescript'
 
 const source = readFileSync(new URL('../src/projectNavigation.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 } }).outputText
-const { nextProjectAction, projectUrl, packageIndex, packageAction, workbenchControls, taskActive, taskFinished, projectView, projectReturnTo } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
+const { preparationAction, reviewAction, projectSteps, nextProjectAction, projectUrl, packageIndex, packageAction, workbenchControls, taskActive, taskFinished, projectView, projectReturnTo } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
 const base = { id: 'one', status: 'parsed', confirmed: false, outcome: '', results: {} }
 
 test('primary action follows actual results instead of the furthest historical stage', () => {
@@ -101,4 +101,68 @@ test('企业资料只保留有效投标回程，原样带回企业和包序号',
     '/projects/one/workbench/../other', '/projects/one/workbench#other']) {
     assert.equal(projectReturnTo(path), null)
   }
+})
+
+test('步骤栏按所选企业和包展示实际记录，切到第三步不会自动完成前两步', () => {
+  const packageA = { resultKey: 'a', profile: '甲' }
+  const project = { ...base, confirmed: true, results: { generate: { a: { profile: '甲' } } } }
+  const labels = (options, state) => projectSteps(project, { ...packageA, ...options }, state).map(step => step.status)
+  assert.deepEqual(labels({}), ['已有确认版', '已有文件', '查看状态'])
+  assert.deepEqual(labels({ resultKey: 'b' }), ['已有确认版', '待准备', '待生成'])
+  assert.deepEqual(labels({ profile: '乙' }, flow), ['已有确认版', '待准备', '待生成'])
+  assert.deepEqual(labels({}, flow), ['已有确认版', '已有文件', '可正式导出'])
+  assert.deepEqual(labels({}, { ...flow, stale: true }), ['已有确认版', '需更新', '历史版本'])
+  assert.equal(labels({}, { ...flow, review_stale: true })[2], '待重新检查')
+  assert.equal(labels({}, { ...flow, next_action: 'confirm_trm' })[0], '待核对')
+  assert.equal(projectSteps(project, packageA, flow, true)[2].status, '读取失败')
+  assert.equal(projectSteps(base, packageA)[0].status, '待核对')
+})
+
+test('准备页分开处理采购缺项、选材失效、待确认事项和可生成状态', () => {
+  const first = { task: 'team', title: '团队' }
+  const state = { tasks: [{ id: 'team' }], readiness: { ready: true, blockers: [], confirmations: [] } }
+  const action = (ready, values = {}, confirmed = true) => preparationAction(confirmed,
+    { ...flow, preflight: [], ...values }, { ...state, readiness: { ...state.readiness, ...ready } })
+  assert.equal(action({}, {}, false).kind, 'procurement')
+  assert.equal(action({}, { next_action: 'confirm_trm' }).kind, 'procurement')
+  assert.equal(action({}, { preflight: [{ blocking: true }] }).kind, 'procurement')
+  assert.equal(action({ blockers: ['资料已删除'] }).kind, 'materials')
+  assert.equal(action({ blockers: ['旧接口'] }, { preflight: undefined }).kind, 'procurement')
+  assert.deepEqual(action({ confirmations: [{ task: 'unknown' }, first] }), { kind: 'confirm', target: first })
+  assert.equal(action({ ready: false, confirmations: [{ task: 'unknown' }] }).target, undefined)
+  assert.equal(action({}, { preflight: [{ blocking: false }] }).kind, 'generate')
+})
+
+test('检查页覆盖八种服务端建议，导出仍取决于同版检查、拟实施响应及所有限制', () => {
+  function check(changes, expected) {
+    const state = { ...flow, ...changes }
+    const controls = workbenchControls(state, '甲', false)
+    assert.equal(reviewAction(state, controls), expected)
+    assert.equal(controls.canExport, expected === 'export')
+  }
+  check({ next_action: 'wait', active_task_id: 't' }, 'wait')
+  check({ next_action: 'confirm_trm' }, 'confirm_trm')
+  check({ next_action: 'prepare', stale: true }, 'prepare')
+  check({ next_action: 'regenerate', stale: true }, 'regenerate')
+  check({ next_action: 'review', review_stale: true }, 'review')
+  check({ next_action: 'confirm_plans', plans: { count: 3, confirmed: null } }, 'confirm_plans')
+  check({ next_action: 'resolve', blockers: ['待补充'] }, 'resolve')
+  check({ next_action: 'export', plans: { count: 3, confirmed: { count: 3 } } }, 'export')
+  check({ next_action: 'export', plans: { count: 3, confirmed: null } }, 'resolve')
+  check({ next_action: 'export', issues: [{ code: 'review_blocked' }] }, 'resolve')
+  check({ next_action: 'export', can_export: false }, 'resolve')
+  check({ next_action: 'export', generation_id: null, review: { generation_id: null } }, 'resolve')
+  check({ next_action: 'export', review: { generation_id: 'previous' } }, 'review')
+  assert.equal(workbenchControls({ ...flow, review: { generation_id: 'previous' } }, '甲', false).review, undefined)
+})
+
+test('本包可以生成时同步更新步骤栏，待确认或没有就绪信息时不提前显示可生成', () => {
+  const project = { ...base, confirmed: true }
+  const selection = { profile: '甲', resultKey: 'a' }
+  const state = { next_action: 'prepare', profile: null, generation: null, blockers: ['尚未生成'] }
+  const pending = { tasks: [], readiness: { blockers: [], confirmations: [], ready: false } }
+  const label = p => projectSteps(project, selection, state, false, p)[1].status
+  assert.equal(label(), '待准备')
+  assert.equal(label(pending), '待准备')
+  assert.equal(label({ ...pending, readiness: { ...pending.readiness, ready: true } }), '可生成')
 })
