@@ -11,6 +11,8 @@ import os
 import shutil
 import tempfile
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -55,13 +57,16 @@ def inputs(s, p: Project, profile: str):
     trm = TRM.model_validate(p.trm_confirmed or p.trm)
     attachments = [{"id": a.id, "sha256": a.sha256} for a in s.scalars(
         select(KbAttachment).where(KbAttachment.company == profile).order_by(KbAttachment.id))]
-    digest = fingerprint({"generation_rules_version": 5, "trm": trm.model_dump(), "profile": bid_profile_data(cp),
+    return trm, cp, input_digest(p, trm, cp, attachments)
+
+
+def input_digest(p: Project, trm: TRM, cp: CompanyProfile, attachments: list[dict]) -> str:
+    return fingerprint({"generation_rules_version": 5, "trm": trm.model_dump(), "profile": bid_profile_data(cp),
                           "attachments": attachments, "open_time": p.open_time,
                           "deadline": p.deadline,
                           "bid_facts": (p.results or {}).get("bid_facts", {}),
                           "relationship_confirmations": (p.results or {}).get("relationship_confirmations", {}),
                           "material_selections": (p.results or {}).get("material_selections", {})})
-    return trm, cp, digest
 
 
 def material_key(pkg_index: int, profile: str) -> str:
@@ -227,8 +232,26 @@ def _project_issues(p: Project, active: Optional[str]) -> list[WorkflowIssue]:
     return issues
 
 
+@dataclass(frozen=True)
+class VersionInputs:
+    """仅供批量只读查询预加载。写操作始终重新读取档案、规则及文件。"""
+    profile: Optional[CompanyProfile]
+    digest: str
+    rules_hash: str
+    file_hash: Callable[[Path], str]
+
+
+def _current_inputs(s, p, a, loaded: Optional[VersionInputs]):
+    if loaded is None:
+        _, cp, digest = inputs(s, p, a["profile"])
+        return cp, digest
+    if loaded.profile is None or loaded.profile.name != a["profile"]:
+        raise WorkflowError("企业档案不可用")
+    return loaded.profile, loaded.digest
+
+
 def _source_issues(s, p: Project, a: dict, out_dir: str, profile: str,
-                   active: Optional[str]) -> list[WorkflowIssue]:
+                   active: Optional[str], loaded: Optional[VersionInputs] = None) -> list[WorkflowIssue]:
     issues = _project_issues(p, active)
     if latest(p, a["pkg_index"])["id"] != a["id"]:
         issues.append(WorkflowIssue(code="superseded", message="此文件已有更新版本，请使用最新生成结果"))
@@ -236,7 +259,7 @@ def _source_issues(s, p: Project, a: dict, out_dir: str, profile: str,
         issues.append(WorkflowIssue(code="profile_mismatch",
                                     message="当前企业与生成文件使用的企业不一致，请重新生成"))
     try:
-        _, current_profile, digest = inputs(s, p, a["profile"])
+        current_profile, digest = _current_inputs(s, p, a, loaded)
         if digest != a["input_hash"]:
             issues.append(WorkflowIssue(code="inputs_changed",
                                         message="采购要求、企业档案或附件已变化，请重新生成后复查"))
@@ -250,9 +273,10 @@ def _source_issues(s, p: Project, a: dict, out_dir: str, profile: str,
             issues.append(WorkflowIssue(code="team_incomplete", message=message))
     except WorkflowError as exc:
         issues.append(WorkflowIssue(code="inputs_missing", message=str(exc)))
+    hash_file = loaded.file_hash if loaded else file_hash
     for name, digest in a["files"].items():
         path = Path(out_dir) / name
-        if not path.is_file() or file_hash(path) != digest:
+        if not path.is_file() or hash_file(path) != digest:
             issues.append(WorkflowIssue(code="file_changed", message=f"文件缺失或已被修改，请重新生成：{name}"))
     return list({(item.code, item.message): item for item in issues}.values())
 
@@ -262,7 +286,8 @@ def source_blockers(s, p: Project, a: dict, out_dir: str, profile: str = "") -> 
     return [item.message for item in _source_issues(s, p, a, out_dir, profile, active)]
 
 
-def _export_issues(s, p: Project, a: dict, out_dir: str) -> list[WorkflowIssue]:
+def _export_issues(s, p: Project, a: dict, out_dir: str,
+                   loaded: Optional[VersionInputs] = None) -> list[WorkflowIssue]:
     """仅正式导出需要的附加检查。审查、评分和确认响应位置只校验版本来源。"""
     issues = []
     for filename, messages in a.get("layout_issues", {}).items():
@@ -270,7 +295,7 @@ def _export_issues(s, p: Project, a: dict, out_dir: str) -> list[WorkflowIssue]:
         issues.extend(WorkflowIssue(code="layout_issue", message=f"{kind} · {msg}") for msg in messages)
     from .readiness import readiness
     try:
-        _, current_profile, _ = inputs(s, p, a["profile"])
+        current_profile, _ = _current_inputs(s, p, a, loaded)
         prepared = readiness(p, a["pkg_index"], current_profile)
         issues.extend(WorkflowIssue(code="preparation_incomplete", message=x["message"])
                       for x in prepared["confirmations"])
@@ -280,7 +305,7 @@ def _export_issues(s, p: Project, a: dict, out_dir: str) -> list[WorkflowIssue]:
     if not rep:
         issues.append(WorkflowIssue(code="review_required", message="当前标书尚未检查，请先检查投标文件"))
     else:
-        if rep["rules_hash"] != rules_hash(s):
+        if rep["rules_hash"] != (loaded.rules_hash if loaded else rules_hash(s)):
             issues.append(WorkflowIssue(code="rules_changed", message="文件检查规则已修改，请重新检查标书"))
         if rep["blocked"]:
             issues.append(WorkflowIssue(code="review_blocked",
@@ -300,9 +325,9 @@ def _export_issues(s, p: Project, a: dict, out_dir: str) -> list[WorkflowIssue]:
 
 
 def _check_version(s, p: Project, a: dict, out_dir: str, profile: str,
-                   active: Optional[str]) -> tuple[bool, list[WorkflowIssue], dict]:
-    source = _source_issues(s, p, a, out_dir, profile, active)
-    issues = source + _export_issues(s, p, a, out_dir)
+                   active: Optional[str], loaded: Optional[VersionInputs] = None) -> tuple[bool, list[WorkflowIssue], dict]:
+    source = _source_issues(s, p, a, out_dir, profile, active, loaded)
+    issues = source + _export_issues(s, p, a, out_dir, loaded)
     can_review = not source and not any(item.code == "file_unreadable" for item in issues)
     # 拟实施响应须经负责人确认。允许先检查文件，禁止在确认前正式导出。
     plans = plan_state(a, out_dir)
@@ -402,28 +427,36 @@ def scoring_draft(s, p: Project, pkg_index: int, profile: str, task_id: str, out
 
 
 def workflow_state(s, p: Project, pkg_index: int, profile: str, out_dir: str) -> dict:
-    from jb_agents.preflight import generation_issues
-
     trm = TRM.model_validate(p.trm_confirmed or p.trm or {})
     if not 0 <= pkg_index < len(trm.packages):
         raise WorkflowError("所选采购包不存在，请核对采购信息并重新选择")
-    preflight = generation_issues(trm, trm.packages[pkg_index])
     active = pm.active_task_id(s, p.id, pm.DOCUMENT_TASKS)
     a = latest(p, pkg_index)
+    task = s.get(Task, a["id"]) if a else None
+    return package_state(s, p, pkg_index, profile, out_dir, trm, active, a,
+                         generation=task.result if task else None).model_dump()
+
+
+def package_state(s, p: Project, pkg_index: int, profile: str, out_dir: str, trm: TRM,
+                  active: Optional[str], a: Optional[dict], *, generation: Optional[dict] = None,
+                  loaded: Optional[VersionInputs] = None) -> WorkflowState:
+    """详情与工作台共用操作推导；批量查询不加载生成任务的正文。"""
+    from jb_agents.preflight import generation_issues
+
+    preflight = generation_issues(trm, trm.packages[pkg_index])
     if a:
-        task = s.get(Task, a["id"])
-        can_review, issues, plans = _check_version(s, p, a, out_dir, profile, active)
+        can_review, issues, plans = _check_version(s, p, a, out_dir, profile, active, loaded)
     else:
-        task, can_review, plans = None, False, None
+        can_review, plans = False, None
         issues = _project_issues(p, active)
         issues.append(WorkflowIssue(code="not_generated", message="请先生成文件，再审查和正式导出"))
     return WorkflowState(
         pkg_index=pkg_index, result_key=trm.package_key(pkg_index), requested_profile=profile or None,
         preflight=preflight, active_task_id=active, profile=a["profile"] if a else None,
-        generation_id=a["id"] if a else None, generation=task.result if task else None,
+        generation_id=a["id"] if a else None, generation=generation,
         review=a.get("review") if a else None, issues=issues, can_review=can_review, plans=plans,
         exports=a.get("exports", []) if a and not issues else [],
-    ).model_dump()
+    )
 
 
 def formal_export(s, p: Project, filename: str, out_dir: str, want_pdf: bool, force: bool) -> dict:

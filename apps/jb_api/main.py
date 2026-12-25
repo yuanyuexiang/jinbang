@@ -19,13 +19,14 @@ from fastapi.responses import FileResponse
 from jb_docgen import purchase_review, workflow
 from jb_kb import repo as kb_repo
 from jb_parser.trm import TRM
-from jb_store import Project, ProjectEvent, Task, init_db, session
+from jb_store import Project, ProjectEvent, Task, assignments, init_db, session
 from jb_store import auth as au
 from jb_store import projects as pm
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from . import auth as auth_api
-from . import company_enrichment, kb, tasks, workspace
+from . import company_enrichment, dashboard, kb, tasks, workspace
 from . import config as config_api
 from . import preparation as preparation_api
 
@@ -57,22 +58,23 @@ app.middleware("http")(auth_api.auth_middleware)   # 除 health/login 外全部�
 app.include_router(auth_api.router)     # 登录 / 用户管理：/api/auth/*、/api/users/*
 app.include_router(kb.router)   # 企业知识库：/api/profiles/*、/api/attachments/*
 app.include_router(company_enrichment.router)
+app.include_router(dashboard.router)
 app.include_router(preparation_api.router)
 app.include_router(workspace.router)
 app.include_router(config_api.router)   # 配置中心：/api/config/*
 
 
-def _project_out(p: Project) -> dict:
+def _project_out(p: Project, assignee: Optional[dict], *, compact: bool = False) -> dict:
     trm = p.trm_confirmed or p.trm or {}
     pkgs = trm.get("packages") or []
     return {"id": p.id, "filename": p.filename, "status": p.status, "batch_name": p.batch_name,
-            "batch_no": p.batch_no, "error": p.error, "created_at": p.created_at.isoformat(),
+            "batch_no": p.batch_no, "error": "" if compact else p.error, "created_at": p.created_at.isoformat(),
             "updated_at": p.updated_at.isoformat(), "confirmed": p.trm_confirmed is not None,
             "deadline": p.deadline, "open_time": p.open_time, "deadline_manual": p.deadline_manual,
             "days_left": pm.days_left(p.deadline), "stage": p.stage, "stage_cn": pm.STAGE_CN.get(p.stage, p.stage),
             "outcome": p.outcome, "outcome_cn": pm.OUTCOME_CN.get(p.outcome, p.outcome), "active": pm.is_active(p),
-            "notes": p.notes, "pkg_nos": [k.get("pkg_no", "") for k in pkgs], "packages": len(pkgs),
-            "results": {k: v for k, v in (p.results or {}).items()
+            "assignee": assignee, "notes": "" if compact else p.notes, "pkg_nos": [k.get("pkg_no", "") for k in pkgs], "packages": len(pkgs),
+            "results": {} if compact else {k: v for k, v in (p.results or {}).items()
                         if k not in ('qualification_reports', 'requirement_links', 'purchase_draft')}}
 
 
@@ -137,13 +139,18 @@ def reparse_project(project_id: str, background: BackgroundTasks, revision: str 
 
 
 @app.get("/api/projects")
-def list_projects(active: Optional[bool] = None):
+def list_projects(active: Optional[bool] = None, compact: bool = False):
     """项目列表：在投按截止日升序在前，已结束在后；active 过滤在投/已结束。"""
     with session() as s:
-        rows = s.execute(select(Project)).scalars().all()
+        query = select(Project)
+        if compact:
+            query = query.options(defer(Project.results), defer(Project.notes), defer(Project.error))
+        rows = s.scalars(query).all()
         if active is not None:
             rows = [p for p in rows if pm.is_active(p) == active]
-        return [_project_out(p) for p in sorted(rows, key=pm.sort_key)]
+        owners = assignments.by_project(s, [p.id for p in rows])
+        return [_project_out(p, owners.get(p.id), compact=compact)
+                for p in sorted(rows, key=pm.sort_key)]
 
 
 @app.patch("/api/projects/{project_id}")
@@ -171,7 +178,7 @@ def patch_project(project_id: str, fields: dict):
                 pm.log_event(s, project_id, "outcome", f"结果标记为「{pm.OUTCOME_CN[val]}」")
         if "notes" in fields:
             p.notes = fields["notes"] or ""
-        return _project_out(p)
+        return _project_out(p, assignments.by_project(s, [p.id]).get(p.id))
 
 
 @app.delete("/api/projects/{project_id}")
@@ -193,7 +200,7 @@ def project_detail(project_id: str):
     """项目详情：概览 + 各包摘要 + 各环节结果 + 时间线 + 任务 + 产出文件。"""
     with session() as s:
         p = _get_project(s, project_id)
-        out = _project_out(p)
+        out = _project_out(p, assignments.by_project(s, [p.id]).get(p.id))
         trm = p.trm_confirmed or p.trm or {}
         out["key_terms"] = trm.get("key_terms") or {}
         model = TRM.model_validate(trm)
@@ -222,7 +229,7 @@ def get_project(project_id: str):
         p = s.get(Project, project_id)
         if not p:
             raise HTTPException(404, "项目不存在")
-        return _project_out(p)
+        return _project_out(p, assignments.by_project(s, [p.id]).get(p.id))
 
 
 @app.get("/api/projects/{project_id}/trm")

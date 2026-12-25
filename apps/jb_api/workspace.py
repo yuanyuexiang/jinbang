@@ -3,14 +3,24 @@ import os
 from pathlib import Path
 from zipfile import BadZipFile
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from jb_docgen import traceability
-from jb_store import Project, auth, session
+from jb_store import Project, accounts, assignments, auth, session
 
+from .auth import current_user
 from .preparation import load
 
 router = APIRouter(prefix='/api/projects/{project_id}', tags=['workspace'])
+
+
+@router.put('/assignee')
+def set_assignee(project_id: str, request: Request, body: assignments.AssignmentChange):
+    with session() as s:
+        try:
+            return {'assignee': assignments.change(s, project_id, current_user(request), body)}
+        except (accounts.AccountError, assignments.AssignmentError) as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
 
 
 def output_dir(project_id):

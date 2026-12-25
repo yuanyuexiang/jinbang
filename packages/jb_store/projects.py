@@ -74,13 +74,22 @@ def parse_deadline(text: str) -> Optional[dt.datetime]:
     return None
 
 
+def _bid_time(text: str) -> Optional[dt.datetime]:
+    # 只有日期的公告未明确截止时刻，不能自行认定为当天零点。
+    return parse_deadline(text) if len((text or "").strip()) > 10 else None
+
+
+def _now_beijing() -> dt.datetime:
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).replace(tzinfo=None)
+
+
 def days_left(deadline: str, now: Optional[dt.datetime] = None) -> Optional[float]:
     """距截止的天数（可为负=已过）；未录入返回 None。"""
-    d = parse_deadline(deadline)
+    d = _bid_time(deadline)
     if d is None:
         return None
-    delta = d - (now or dt.datetime.now())
-    return round(delta.total_seconds() / 86400, 1)
+    delta = d - (now or _now_beijing())
+    return delta.total_seconds() / 86400
 
 
 def is_active(p: Project) -> bool:
@@ -89,14 +98,14 @@ def is_active(p: Project) -> bool:
 
 def sort_key(p: Project, now: Optional[dt.datetime] = None):
     """列表排序：在投未过期按截止日升序 → 在投已过期（近的在前）→ 在投无截止日 → 已结束（更新时间倒序）。"""
-    now = now or dt.datetime.now()
+    now = now or _now_beijing()
     active = is_active(p)
-    d = parse_deadline(p.deadline) if active else None
+    d = _bid_time(p.deadline) if active else None
     if not active:
         group, key = 3, 0.0
     elif d is None:
         group, key = 2, 0.0
-    elif d >= now:
+    elif d > now:
         group, key = 0, d.timestamp()
     else:
         group, key = 1, -d.timestamp()
