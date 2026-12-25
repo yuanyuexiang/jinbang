@@ -1,13 +1,14 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Alert, Badge, Button, Drawer, Empty, Input, Modal, Segmented, Spin, Tag, Tooltip } from 'antd'
+import { Alert, Badge, Button, Drawer, Empty, Input, type InputRef, Modal, Segmented, Spin, Tag, Tooltip } from 'antd'
 import { ArrowRightOutlined, BellOutlined, DatabaseOutlined, FileSearchOutlined, SearchOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { priorities, searchRows, type DashboardRow } from './model'
 import { useDashboard } from './useDashboard'
 import './dashboard.css'
+import './DashboardTools.css'
 
 type Overlay = 'search' | 'tasks' | null
 const Context = createContext<(ReturnType<typeof useDashboard> & {
@@ -28,6 +29,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!enabled) return
     const shortcut = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         open('search')
@@ -46,8 +48,9 @@ export function DashboardTools() {
   const count = pathname === '/' ? priorities(rows).length : 0
   const close = () => open(null)
   return <>
-    <button className="jb-find" onClick={() => open('search')} aria-label="全局搜索">
-      <SearchOutlined /><span>搜索项目、企业或待办</span><kbd>{/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'} K</kbd>
+    <button type="button" className="jb-find" onClick={() => open('search')} aria-label="全局搜索"
+      aria-keyshortcuts="Control+k Meta+k" aria-haspopup="dialog" aria-expanded={overlay === 'search'} title="搜索项目、企业或待办">
+      <SearchOutlined /><span>全局搜索</span><kbd>{/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'} K</kbd>
     </button>
     <Tooltip title="待办中心">
       <Button aria-label="待办中心" type="text" onClick={() => open('tasks')}>
@@ -64,26 +67,54 @@ export function DashboardTools() {
 }
 
 function GlobalSearch({ onClose }: { onClose: () => void }) {
+  const input = useRef<InputRef>(null)
   const [query, setQuery] = useState('')
   const { rows, loading, error, checking, partial } = useWorkspaceIndex()
   const profiles = useQuery({ queryKey: ['profiles'], queryFn: api.profiles })
   const hits = searchRows(rows, query)
   const companies = profiles.data?.filter(c => c.name.toLowerCase().includes(query.trim().toLowerCase())) ?? []
-  return <Modal open title="全局搜索" onCancel={onClose} footer={null} width={630}>
-    <Input autoFocus size="large" prefix={<SearchOutlined />} allowClear value={query}
-      placeholder="输入项目名、批次、包号、负责人、待办或企业" onChange={e => setQuery(e.target.value)} />
-    <div className="jb-search-results">
-      {(loading || checking || profiles.isLoading) && <Spin size="small" />}
-      {(error || partial || profiles.isError) && <Alert type="warning" message="部分搜索数据暂不可用" />}
-      <h4>投标项目与待办 · {hits.length}</h4>
-      {hits.map(r => <Link key={r.project.id} to={r.url} onClick={onClose}>
-        <FileSearchOutlined /><span>{r.title}<small>{[r.project.batch_no, r.target?.label, r.target?.profile, r.reason].filter(Boolean).join(' · ')}</small></span>
-        <ArrowRightOutlined />
-      </Link>)}
-      <h4>企业资料 · {companies.length}</h4>
-      {companies.map(c => <Link key={c.name} to={`/kb/${encodeURIComponent(c.name)}`} onClick={onClose}>
-        <DatabaseOutlined /><span>{c.name}</span><ArrowRightOutlined /></Link>)}
-      {!loading && !profiles.isLoading && !hits.length && !companies.length && <Empty description="未找到匹配内容" />}
+  const busy = loading || checking || profiles.isLoading
+  const incomplete = !!error || partial || profiles.isError
+  const navigateResults = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const fromInput = event.target instanceof HTMLInputElement
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && !(fromInput && event.key === 'Enter')) return
+    const links = Array.from(event.currentTarget.querySelectorAll<HTMLAnchorElement>('.jb-search-results a'))
+    if (!links.length) return
+    event.preventDefault()
+    if (event.key === 'Enter' && query.trim() && links.length === 1 && !busy && !incomplete) {
+      links[0].click()
+      return
+    }
+    const index = links.indexOf(event.target as HTMLAnchorElement)
+    const next = event.key === 'ArrowUp' ? (fromInput ? links.length - 1 : index - 1) : index + 1
+    if (links[next]) links[next].focus()
+    else input.current?.focus()
+  }
+  return <Modal open title="全局搜索" onCancel={onClose} footer={null} width={650} className="jb-search-dialog">
+    <div onKeyDown={navigateResults}>
+      <Input ref={input} autoFocus size="large" prefix={<SearchOutlined />} allowClear value={query}
+        aria-label="搜索项目、企业或待办" placeholder="项目名、批次、包号、负责人、待办或企业"
+        onChange={e => setQuery(e.target.value)} />
+      <div className="jb-search-info">
+        <span role="status">{busy ? <><Spin size="small" /> 正在搜索</> : `${hits.length} 个项目 · ${companies.length} 家企业`}</span>
+        <span><kbd>↑</kbd> <kbd>↓</kbd> 选择　<kbd>Enter</kbd> 打开　<kbd>Esc</kbd> 关闭</span>
+      </div>
+      {incomplete && <Alert type="warning" message="部分搜索数据暂不可用" showIcon />}
+      <div className="jb-search-results" aria-busy={busy}>
+        {!!hits.length && <h4>投标项目与待办</h4>}
+        {hits.map(r => <Link key={r.project.id} to={r.url} onClick={onClose}>
+          <FileSearchOutlined /><span>{r.title}
+            <small>{[r.project.batch_no, r.target?.label, r.target?.profile, r.project.assignee?.name, r.reason].filter(Boolean).join(' · ')}</small>
+          </span>
+          <span className="jb-search-action"><span>{r.action}</span><ArrowRightOutlined /></span>
+        </Link>)}
+        {!!companies.length && <h4>企业资料</h4>}
+        {companies.map(c => <Link key={c.name} to={`/kb/${encodeURIComponent(c.name)}`} onClick={onClose}>
+          <DatabaseOutlined /><span>{c.name}</span><ArrowRightOutlined />
+        </Link>)}
+        {!busy && !incomplete && !hits.length && !companies.length && <Empty description="未找到匹配内容" />}
+      </div>
     </div>
   </Modal>
 }

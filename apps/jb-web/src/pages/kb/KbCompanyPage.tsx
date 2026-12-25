@@ -1,4 +1,5 @@
 import { errorMessage } from '../../uiLabels'
+import { projectReturnTo } from '../../projectNavigation'
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -196,6 +197,7 @@ export default function KbCompanyPage() {
   const { name = '' } = useParams()
   const [params, setParams] = useSearchParams()
   const tab = params.get('tab') ?? 'main'
+  const returnTo = projectReturnTo(params.get('returnTo'))
   const { data: profile, isLoading } = useQuery({ queryKey: ['profile', name], queryFn: () => api.profile(name) })
   const { data: expiry } = useQuery({ queryKey: ['expiry', name, 90, ''], queryFn: () => api.expiry(name, 90) })
   if (isLoading || !profile) return <Spin />
@@ -203,7 +205,7 @@ export default function KbCompanyPage() {
 
   return (
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
-      {params.get('returnTo')?.match(/^\/projects\/[a-z0-9]+\/(?:workbench|qualify)(?:\?[^#]*)?$/) && <Link to={params.get('returnTo')!}>返回本次投标</Link>}
+      {returnTo && <Link to={returnTo}>返回本次投标</Link>}
       <Breadcrumb items={[{ title: <Link to="/kb">企业资料</Link> }, { title: profile.name }]} />
       <Card size="small" title={<Space>{profile.name}<Typography.Text type="secondary" style={{ fontWeight: 400 }}>{profile.credit_code}</Typography.Text></Space>}>
         <Tabs activeKey={tab} onChange={(k) => { const next = new URLSearchParams(params); next.set('tab', k); next.delete('item'); setParams(next) }} destroyInactiveTabPane

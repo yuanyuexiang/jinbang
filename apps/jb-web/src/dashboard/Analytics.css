@@ -1,8 +1,9 @@
 .jb-analysis {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   padding: 18px;
-  color: #182e50;
+  color: var(--jb-ink);
   font-variant-numeric: tabular-nums;
 }
 .jb-analysis section {
@@ -10,12 +11,12 @@
   padding: 18px;
   background: white;
   border-radius: 12px;
-  border: 1px solid #e4eaf4;
+  border: 1px solid var(--jb-line);
 }
 .jb-analysis header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
 .jb-analysis h3 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
 .jb-analysis h3 b { margin-left: 6px; font-size: 20px; color: #2165e8; }
-.jb-analysis p { color: #607089; font-size: 12px; margin: 4px 0 0; }
+.jb-analysis p { color: var(--jb-muted); font-size: 12px; margin: 4px 0 0; }
 .jb-analysis-split { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .jb-analysis :focus-visible { outline: 2px solid #2165e8; outline-offset: -1px; }
 .jb-analysis button:not(.ant-btn) {
@@ -72,17 +73,17 @@
   inset: 0;
   place-content: center;
   text-align: center;
-  color: #607089;
+  color: var(--jb-muted);
   font-size: 12px;
   pointer-events: none;
 }
-.jb-stages-ring span b { font-size: 22px; color: #182e50; }
+.jb-stages-ring span b { font-size: 22px; color: var(--jb-ink); }
 .jb-stages button i { width: 8px; height: 8px; border-radius: 50%; }
 .jb-owners { max-height: 196px; overflow: auto; margin-top: 10px; }
 .jb-owners button span { width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .jb-owners button b { min-width: 24px; text-align: right; }
 .jb-owners i { display: block; height: 8px; flex: 1; background: #edf2fa; border-radius: 5px; }
-.jb-owners i i { background: #2165e8; }
+.jb-owners i i { background: #426ea8; }
 .jb-owners button:last-child { position: sticky; bottom: 0; background: white; }
 .jb-owners button:last-child i i { background: #91a3bf; }
 .jb-analysis-row {
@@ -106,4 +107,20 @@
   .jb-trend-minor { display: none; }
   .jb-trend { margin-left: 32px; }
   .jb-trend-grid span { right: calc(100% + 9px); }
+}
+.jb-analysis-scope { display: flex; align-items: center; gap: 12px; justify-content: space-between; overflow-wrap: anywhere; font-size: 13px; }
+.jb-analysis-scope b { white-space: nowrap; font-weight: 550; }
+.jb-analysis h3[tabindex] { scroll-margin: 15px 0 min(180px, 28vh); }
+.jb-analysis-row:hover { background: #f6f9fd; }
+.jb-analysis-row strong { font-weight: 550; }
+.jb-analysis-row p { line-height: 1.6; }
+.jb-analysis .jb-stages button:not(.ant-btn), .jb-analysis .jb-owners button:not(.ant-btn) { min-height: 30px; }
+.jb-owners button[aria-pressed="true"] i i { background: #153960; }
+.jb-owners button[aria-pressed="true"] span { font-weight: 600; }
+@media (prefers-reduced-motion: no-preference) {
+  .jb-stages-ring circle { transition: stroke-width .16s, stroke-dasharray .24s, stroke-dashoffset .24s; }
+  .jb-owners i i { transform-origin: left; animation: jb-grow .32s ease-out; transition: width .3s, background .2s; }
+  .jb-analysis button, .jb-analysis-row { transition: background-color .18s; }
+  .jb-trend-date button i { transition: top .22s, box-shadow .16s; }
+  @keyframes jb-grow { from { transform: scaleX(0) } }
 }

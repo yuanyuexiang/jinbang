@@ -14,7 +14,7 @@ function moduleUrl(path) {
   return `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
 }
 
-const { dashboardRow, filterRows, packageStep, priorities, searchRows, textMatches, moveCard } =
+const { dashboardResults, dashboardRow, filterRows, packageStep, priorities, rowStatus, searchRows, textMatches, moveCard } =
   await import(moduleUrl('dashboard/model'))
 const now = Date.parse('2026-12-25T10:00:00Z') // 北京时间 18:00
 const base = {
@@ -153,4 +153,40 @@ test('拖动仅调整顺序，未知目标与原地拖动保持不变', () => {
   for (const [from, to] of [['a', 'a'], ['a', 'deleted'], ['deleted', 'b']]) {
     assert.deepEqual(moveCard(ids, from, to), ids)
   }
+})
+
+test('工作台、看板和分析使用同一范围，保留所选指标对应的企业和包', () => {
+  const owner = { id: 'me', name: '张工' }
+  const primary = pkg(0, '甲公司', 'resolve', 'review_blocked')
+  const confirm = pkg(1, '乙公司', 'confirm_plans', 'plans_unconfirmed')
+  const project = row({ assignee: owner }, [primary, confirm])
+  const personal = row({ id: 'p2', assignee: owner }, [pkg(0, '丙', 'prepare')])
+  const someone = row({ id: 'p3', assignee: { ...owner, id: 'other' } }, [primary])
+  const closed = row({ id: 'p4', active: false, outcome: 'lost', assignee: owner })
+  const all = [project, personal, someone, closed]
+  const options = { owner: 'me', search: '', scope: 'active', metric: 'risk' }
+  const { visible, matching } = dashboardResults(all, options)
+  assert.deepEqual(matching, [project, personal])
+  assert.deepEqual(visible, [project])
+  const selected = dashboardResults(all, { ...options, metric: 'human' }).visible
+  assert.equal(selected.length, 1)
+  assert.equal(selected[0].target, confirm)
+  assert.equal(rowStatus(selected[0]), '其他包需处理')
+  assert.equal(rowStatus(project), '需处理')
+  assert.match(selected[0].url, /pkg=1&view=review/)
+  assert.deepEqual(dashboardResults(all, { ...options, search: '乙公司' }).visible, [])
+  assert.deepEqual(dashboardResults(all, { ...options, scope: 'closed', metric: 'total' }).visible, [closed])
+  assert.equal(project.target, primary)
+})
+
+test('默认总览突出首要办理项并限定后续两项，看清具体筛选结果时避免重复提示', () => {
+  const rows = [3, 2, 1, 4].map(n => row({ id: 'p' + n, deadline: '2026-12-' + (25 + n) + ' 09:30' },
+    [pkg(0, '甲', 'resolve', 'review_blocked')]))
+  const options = { scope: 'active', metric: 'total', search: '' }
+  const result = dashboardResults(rows, options)
+  assert.deepEqual(result.focus.map(r => r.project.id), ['p1', 'p2', 'p3'])
+  assert.equal(result.visible.length, 4)
+  assert.deepEqual(dashboardResults(rows, { ...options, search: '配电' }).focus, [])
+  assert.deepEqual(dashboardResults(rows, { ...options, metric: 'risk' }).focus, [])
+  assert.deepEqual(dashboardResults([], options).focus, [])
 })

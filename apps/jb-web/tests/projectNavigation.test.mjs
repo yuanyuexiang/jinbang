@@ -5,7 +5,7 @@ import ts from 'typescript'
 
 const source = readFileSync(new URL('../src/projectNavigation.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 } }).outputText
-const { nextProjectAction, projectUrl, packageIndex, packageAction, workbenchControls, taskActive, taskFinished, projectView } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
+const { nextProjectAction, projectUrl, packageIndex, packageAction, workbenchControls, taskActive, taskFinished, projectView, projectReturnTo } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
 const base = { id: 'one', status: 'parsed', confirmed: false, outcome: '', results: {} }
 
 test('primary action follows actual results instead of the furthest historical stage', () => {
@@ -91,4 +91,14 @@ test('only terminal tasks stop polling and unknown views return to preparation',
   assert.equal(projectView('generate'), 'generate')
   assert.equal(projectView('review'), 'review')
   for (const view of ['prepare', 'old', null]) assert.equal(projectView(view), 'prepare')
+})
+
+test('企业资料只保留有效投标回程，原样带回企业和包序号', () => {
+  const route = projectUrl('one', 'workbench', { profile: '甲&乙 公司', pkgIndex: 1 }, 'prepare')
+  assert.equal(projectReturnTo(route), route)
+  assert.equal(projectReturnTo('/projects/abc123/qualify'), '/projects/abc123/qualify')
+  for (const path of [null, '', '//host/projects/one/workbench', '/projects/one/trm',
+    '/projects/one/workbench/../other', '/projects/one/workbench#other']) {
+    assert.equal(projectReturnTo(path), null)
+  }
 })

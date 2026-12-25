@@ -1,0 +1,84 @@
+.jb-find kbd, .jb-search-info kbd {
+  padding: 1px 5px;
+  border: 1px solid #dfe6ef;
+  border-radius: 4px;
+  background: #fff;
+  font: 11px system-ui;
+  color: #526880;
+}
+.jb-find kbd { margin-left: 20px; }
+.admin-header .jb-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid #e2e9f2;
+  border-radius: 8px;
+  background: #f5f7fb;
+  color: #50647e;
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.admin-header .jb-find:focus-visible { outline: 3px solid #82b0ff; outline-offset: 2px; }
+.admin-header .jb-find:hover {
+  background: #edf4fe;
+  border-color: #bed1ec;
+  color: #153f7d;
+}
+.jb-search-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #5e7289;
+  font-size: 12px;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--jb-line);
+}
+.jb-search-results {
+  max-height: min(54vh, 500px);
+  max-height: min(54dvh, 500px);
+  overflow: auto;
+  scrollbar-width: thin;
+  scroll-padding-block: 4px;
+}
+.jb-search-results h4 { margin: 14px 0 6px; }
+.jb-search-results h4, .jb-task-list p { font-size: 12px; font-weight: 500; color: var(--jb-muted); }
+.jb-search-results a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--jb-ink);
+  padding: 11px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.jb-search-results a > :last-child { margin-left: auto; }
+.jb-search-results small, .jb-task-list a > span { display: block; font-size: 12px; color: var(--jb-muted); margin-top: 4px; }
+.jb-task-list a { display: block; padding: 16px 6px; border-bottom: 1px solid var(--jb-line); overflow-wrap: anywhere; }
+.jb-task-list strong { color: var(--jb-ink); }
+.jb-task-list a > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; font-size: 13px; }
+.jb-task-list a > div .ant-tag { margin-right: auto; }
+.jb-task-list a:hover, .jb-search-results a:hover { background: #f3f7fe; }
+.jb-search-results a:focus-visible, .jb-task-list a:focus-visible {
+  outline: 2px solid #2863be;
+  outline-offset: -2px;
+  background: #f3f7fe;
+}
+.jb-search-results a > :first-child {
+  flex-shrink: 0;
+  font-size: 18px;
+  color: #536d8d;
+}
+.jb-search-action { display: flex; gap: 6px; align-items: center; flex-shrink: 0; font-size: 12px; color: var(--jb-link); }
+@media (max-width: 900px) {
+  .admin-header .jb-find { width: 36px; justify-content: center; border: 0; background: none; font-size: 18px; padding: 4px; }
+  .jb-find span:not(.anticon), .jb-find kbd { display: none; }
+}
+@media (max-width: 560px) {
+  .jb-search-info > :last-child, .jb-search-action > :first-child { display: none; }
+  .jb-search-dialog .ant-modal-content { padding: 18px 14px; }
+  .jb-search-dialog .jb-search-results a { padding: 10px 6px; gap: 8px; }
+}

@@ -1,0 +1,100 @@
+.jb-board-caption { margin: 0 20px 12px; color: var(--jb-muted); font-size: 12px; line-height: 1.6; }
+.jb-board {
+  display: flex;
+  gap: 10px;
+  align-items: start;
+  padding: 0 14px 16px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e2 transparent;
+  overscroll-behavior-inline: contain;
+}
+.jb-column {
+  flex: 1 0 214px;
+  min-width: 0;
+  border-radius: 10px;
+  padding: 9px 8px;
+  background: #f4f6fa;
+}
+.jb-column-title { display: flex; align-items: center; min-height: 26px; gap: 7px; padding-left: 4px; }
+.jb-column-title .jb-status { font-size: 14px; color: var(--jb-ink); font-weight: 600; }
+.jb-column-title .jb-status::before { width: 7px; height: 7px; background: #8998ac; }
+.jb-column-title .is-0::before { background: #c3903e; }
+.jb-column-title .is-1::before { background: #5483cb; }
+.jb-column-title .is-2::before { background: #324f7b; }
+.jb-column-title .is-3::before { background: var(--jb-ready); }
+.jb-column-title > span {
+  color: #435973; font-size: 12px; text-align: center; background: var(--jb-line);
+  line-height: 20px; min-width: 21px; border-radius: 6px; padding-inline: 5px;
+}
+.jb-column-title > button { margin-left: auto; font-size: 12px; padding-inline: 3px; }
+.jb-column-empty {
+  font-size: 13px; text-align: center; color: var(--jb-muted); margin: 8px 0 0;
+  border: 1px dashed #d6dfe9; padding: 32px 8px; border-radius: 8px;
+}
+
+/* 固定卡槽负责接收拖放事件，内部卡片可以平移，不会反复触发相邻目标。 */
+.jb-card-slot { padding-top: 8px; }
+.jb-card-slot article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'name name' 'date date' 'stage move' 'detail detail' 'actions actions';
+  gap: 6px 4px;
+  align-items: center;
+  background: white;
+  border-radius: 9px;
+  border: 1px solid var(--jb-line);
+  box-shadow: 0 2px 5px #152e4f06;
+  padding: 11px 10px 9px;
+}
+.jb-card-slot article:is(:hover, :focus-within) { border-color: #bdcde3; box-shadow: 0 4px 12px #152e4f0b; }
+.jb-column .jb-row-name { grid-area: name; min-width: 0; }
+.jb-column .jb-row-name a, .jb-column .jb-row-status small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.jb-column .jb-row-name > div { margin-top: 3px; }
+.jb-column .jb-deadline {
+  grid-area: date; display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 3px; color: #405572; font-size: 12px; overflow-wrap: anywhere;
+}
+.jb-column .jb-deadline small { margin-top: 0; }
+.jb-column .jb-row-status { display: contents; }
+.jb-column .jb-row-status .jb-status { grid-area: stage; }
+.jb-column .jb-row-status small { grid-area: detail; margin-top: -4px; }
+.jb-column footer {
+  grid-area: actions; display: flex; align-items: center; justify-content: space-between;
+  gap: 4px; padding-top: 7px; margin-top: 2px; border-top: 1px solid var(--jb-line);
+}
+.jb-column footer .jb-muted { overflow-wrap: anywhere; font-size: 12px; }
+.jb-column .jb-actions { gap: 2px; }
+.jb-column .jb-next { font-size: 12px; padding: 6px 8px; font-weight: 500; }
+.jb-move { grid-area: move; display: flex; align-items: center; color: #61748f; }
+.jb-home .jb-move > :is(span, button:not(.ant-btn)) {
+  display: grid; place-items: center; width: 25px; height: 25px; font-size: 13px; border-radius: 5px;
+}
+.jb-home .jb-move > span { cursor: grab; font-size: 16px; }
+.jb-home .jb-move > :not([aria-disabled="true"]):hover { background: #eef4fc; color: var(--jb-link); }
+.jb-home .jb-move > button[aria-disabled="true"] { color: #c9d2df; cursor: default; }
+
+.jb-cards.is-sorting article { pointer-events: none; }
+.jb-cards.is-sorting [data-position] { position: relative; border: 1px dashed #bc924d; background: #fffbf2; }
+.jb-cards.is-sorting [data-position] > *, .jb-cards.is-sorting [data-position] .jb-row-status > * { opacity: 0; }
+.jb-cards.is-sorting [data-position]::after {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  content: attr(data-position); font-size: 13px; font-weight: 550; color: #895c1b;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .jb-card-slot article { transition: border-color .16s, box-shadow .16s; }
+  .jb-cards.is-sorting article { transition: transform .16s ease-out; }
+}
+@media (max-width: 700px) {
+  .jb-board-caption { margin-inline: 13px; }
+  .jb-board { padding-inline: 10px; scroll-snap-type: x proximity; scroll-padding-inline: 10px; }
+  .jb-column { flex-basis: min(82vw, 300px); scroll-snap-align: start; }
+}
+@media (pointer: coarse) {
+  .jb-board-caption > span, .jb-home .jb-move > span { display: none; }
+  .jb-home .jb-move > button:not(.ant-btn) { width: 36px; height: 34px; font-size: 15px; }
+}

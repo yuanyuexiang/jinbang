@@ -1,12 +1,12 @@
-import { useRef, useState } from 'react'
-import { Button, Drawer, Empty, Segmented, Tooltip } from 'antd'
+import { useEffect, useRef } from 'react'
+import { Alert, Button, Drawer, Empty, Segmented, Skeleton, Tooltip } from 'antd'
 import { RightOutlined } from '@ant-design/icons'
 import { Link } from 'react-router-dom'
 import { lanes, type DashboardRow } from './model'
-import { dailyProjects, workload, type Group, type Period } from './analyticsModel'
+import { analysisDetail, dailyProjects, workload, type AnalysisSelection, type Group } from './analyticsModel'
 import './Analytics.css'
 
-const colors = ['#2165e8', '#19a999', '#e6a03b', '#7868d6', '#4ea6e1', '#91a3bf']
+const colors = ['#c89644', '#4071b4', '#213d63', '#218170', '#87acd6', '#a4afbd']
 type ChartProps = { groups: Group[]; active?: string; select: (group: Group) => void }
 
 function Trend({ groups, active, select }: ChartProps) {
@@ -84,54 +84,74 @@ function Owners({ groups, active, select }: ChartProps) {
   </div>
 }
 
-export default function Analytics({ rows, onClose }: { rows: DashboardRow[]; onClose: () => void }) {
-  const [period, setPeriod] = useState<Period>(7)
-  const [filter, setFilter] = useState<Pick<Group, 'key' | 'label'>>()
+interface Props {
+  rows: DashboardRow[]
+  range: string
+  selection: AnalysisSelection
+  loading: boolean
+  incomplete: boolean
+  onChange: (selection: AnalysisSelection) => void
+  onClose: () => void
+}
+
+export default function Analytics({ rows, range, selection, loading, incomplete, onChange, onClose }: Props) {
+  const { period, filter } = selection
   const heading = useRef<HTMLHeadingElement>(null)
   const days = dailyProjects(rows, period)
   const stages = lanes.map(lane => ({ key: lane, label: lane, rows: rows.filter(r => r.lane === lane) }))
   const owners = workload(rows)
-  const chosen = [...days, ...stages, ...owners].find(g => g.key === filter?.key)
-  const detail = filter ? chosen?.rows ?? [] : rows
-  const chart = { active: filter?.key, select: ({ key, label }: Group) => {
-    setFilter({ key, label })
-    requestAnimationFrame(() => heading.current?.focus())
-  } }
+  const detail = analysisDetail(rows, [...days, ...stages, ...owners], filter)
+  const chart = { active: filter?.key, select: ({ key, label }: Group) => onChange({ period, filter: { key, label } }) }
+  useEffect(() => {
+    if (!loading && filter) {
+      heading.current?.focus({ preventScroll: true })
+      heading.current?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [loading, filter])
+
   return <Drawer title="项目分析" width="min(760px, 100vw)" open onClose={onClose}
-    styles={{ body: { background: '#f4f7fc', padding: 0 } }}>
-    {!rows.length ? <Empty description="当前范围内暂无项目" /> : <div className="jb-analysis">
-      <section>
-        <header>
-          <h3>新增项目 <b>{days.reduce((sum, g) => sum + g.rows.length, 0)}</b></h3>
-          <Segmented options={[{ label: '近 7 天', value: 7 }, { label: '近 30 天', value: 30 }]}
-            value={period} onChange={value => { setPeriod(value as Period); setFilter(undefined) }} />
-        </header>
-        <p>按北京时间统计，选择数据点查看当天新增项目。</p>
-        <Trend groups={days} {...chart} />
-      </section>
-      <div className="jb-analysis-split">
+    styles={{ body: { background: '#f4f7fa', padding: 0 } }}>
+    <div className="jb-analysis">
+      <div className="jb-analysis-scope"><span>{range}</span>{!loading && <b>{rows.length} 个项目</b>}</div>
+      {incomplete && <Alert type="warning" showIcon message="部分项目或采购包状态暂时无法核实，统计可能不完整。" />}
+      {loading ? <Skeleton active /> : !rows.length ? <Empty description="当前筛选范围内暂无项目" /> : <>
         <section>
-          <h3>阶段分布</h3>
-          <p>按当前项目范围和搜索条件统计</p>
-          <Stages groups={stages} {...chart} />
+          <header>
+            <h3>新增项目 <b>{days.reduce((sum, g) => sum + g.rows.length, 0)}</b></h3>
+            <Segmented options={[{ label: '近 7 天', value: 7 }, { label: '近 30 天', value: 30 }]}
+              value={period} onChange={value => onChange({ period: value as AnalysisSelection['period'] })} />
+          </header>
+          <p>按北京时间统计，选择数据点查看当天新增项目。</p>
+          <Trend groups={days} {...chart} />
         </section>
+        <div className="jb-analysis-split">
+          <section>
+            <h3>阶段分布</h3>
+            <p>选择阶段查看对应项目</p>
+            <Stages groups={stages} {...chart} />
+          </section>
+          <section>
+            <h3>成员负载</h3>
+            <p>仅统计未递交、未结束的项目</p>
+            <Owners groups={owners} {...chart} />
+          </section>
+        </div>
         <section>
-          <h3>成员负载</h3>
-          <p>仅统计未递交、未结束的项目</p>
-          <Owners groups={owners} {...chart} />
+          <header>
+            <h3 ref={heading} tabIndex={-1} aria-live="polite">项目明细 · {detail.label}（{detail.rows.length}）</h3>
+            {filter && <Button type="link" size="small" onClick={() => onChange({ period })}>重置筛选</Button>}
+          </header>
+          {!detail.rows.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此筛选条件下暂无项目" />}
+          {detail.rows.map(row => <Link className="jb-analysis-row" key={row.project.id} to={row.url}>
+            <div>
+              <strong>{row.title}</strong>
+              <p>{[row.target?.label, row.target?.profile, row.project.assignee?.name || '未分配'].filter(Boolean).join(' · ')}</p>
+              <p>{row.lane} · {row.reason}</p>
+            </div>
+            <span>{row.action} <RightOutlined /></span>
+          </Link>)}
         </section>
-      </div>
-      <section>
-        <header>
-          <h3 ref={heading} tabIndex={-1}>项目明细 · {chosen?.label ?? filter?.label ?? '全部'}（{detail.length}）</h3>
-          {filter && <Button type="link" size="small" onClick={() => setFilter(undefined)}>重置筛选</Button>}
-        </header>
-        {!detail.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此筛选条件下暂无项目" />}
-        {detail.map(row => <Link className="jb-analysis-row" key={row.project.id} to={row.url} onClick={onClose}>
-          <div>{row.title}<p>{row.lane} · {row.project.assignee?.name || '未分配'}</p></div>
-          <span>{row.action} <RightOutlined /></span>
-        </Link>)}
-      </section>
-    </div>}
+      </>}
+    </div>
   </Drawer>
 }

@@ -1,8 +1,8 @@
 import { errorMessage } from '../uiLabels'
-import { ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Alert, Breadcrumb, Button, Dropdown, Form, Input, Layout, Menu, Modal, Space, Tag, Typography, message } from 'antd'
-import { DatabaseOutlined, DownOutlined, MenuFoldOutlined, MenuUnfoldOutlined, FileSearchOutlined, SettingOutlined, TeamOutlined } from '@ant-design/icons'
+import { Alert, Breadcrumb, Button, Drawer, Dropdown, Form, Grid, Input, Layout, Modal, Tag, Tooltip, message } from 'antd'
+import { CloseOutlined, DatabaseOutlined, DownOutlined, MenuFoldOutlined, MenuUnfoldOutlined, FileSearchOutlined, SettingOutlined, TeamOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import './AdminLayout.css'
@@ -11,8 +11,68 @@ import SidebarHelp from '../components/SidebarHelp'
 import UserAvatar from '../components/UserAvatar'
 import ProfileModal from '../components/ProfileModal'
 import { DashboardProvider, DashboardTools } from '../dashboard/DashboardTools'
+import { DashboardHistory } from '../dashboard/DashboardHistory'
 
 const { Sider, Header, Content } = Layout
+
+const navigation = [
+  { label: '工作空间', links: [
+    { path: '/', title: '投标项目', icon: FileSearchOutlined },
+    { path: '/kb', title: '企业资料', icon: DatabaseOutlined },
+  ] },
+  { label: '系统管理', links: [
+    { path: '/users', title: '用户与权限', icon: TeamOutlined },
+    { path: '/settings', title: '系统设置', icon: SettingOutlined },
+  ] },
+]
+const sections = navigation.flatMap(group => group.links)
+
+function Navigation({ selected, isAdmin, collapsed, close }: {
+  selected: string; isAdmin: boolean; collapsed: boolean; close?: () => void
+}) {
+  const current = useRef<HTMLAnchorElement>(null)
+  const highlight = useRef<HTMLDivElement>(null)
+  // 按实际链接位置移动选中背景，兼容不同权限下的菜单数量。
+  useLayoutEffect(() => {
+    if (highlight.current && current.current) {
+      highlight.current.style.transform = `translateY(${current.current.offsetTop}px)`
+    }
+  }, [selected, isAdmin, collapsed])
+
+  return <div className={`admin-sidebar-panel${collapsed ? ' is-compact' : ''}`}>
+    <div className="admin-brand">
+      <Link to="/" className="admin-logo" aria-label="金榜首页" onClick={close}>
+        <img className="admin-logo-icon" src="/logo.svg" alt="" />
+        <span className="admin-logo-name">金榜<small>JINBANG</small></span>
+      </Link>
+      {close && <button type="button" aria-label="关闭侧栏" onClick={close}><CloseOutlined /></button>}
+    </div>
+    <nav className="admin-navigation" aria-label="主导航">
+      <div className="admin-nav-track">
+        {!close && <div className="admin-nav-highlight" ref={highlight} aria-hidden="true" />}
+        {navigation.map(group => <div role="group" aria-label={group.label} key={group.label}>
+          <div className="admin-nav-label" aria-hidden="true">{group.label}</div>
+          {group.links.map(({ path, title, icon: Icon }) => {
+            if (path === '/users' && !isAdmin) return null
+            const active = path === selected
+            return <Tooltip key={path} placement="right" title={collapsed ? title : null} trigger={['hover', 'focus']}>
+              <Link ref={active ? current : null} className="admin-nav-link" to={path}
+                aria-current={active ? 'page' : undefined} aria-label={title} onClick={close}>
+                <Icon aria-hidden="true" /><span className="admin-nav-title">{title}</span>
+              </Link>
+            </Tooltip>
+          })}
+        </div>)}
+      </div>
+    </nav>
+    <footer className="admin-sidebar-footer">
+      {!collapsed && <div className="admin-sidebar-signature">
+        <span className="admin-signature-accent" /><strong>金榜 · 投标准备助手</strong><p>专业准备，从容投标</p>
+      </div>}
+      <SidebarHelp collapsed={collapsed} />
+    </footer>
+  </div>
+}
 
 /** 改密弹窗：初始密码/管理员重置后 must_change_password 为真时自动弹出。 */
 function PasswordModal({ open, onClose, forced }: { open: boolean; onClose: () => void; forced: boolean }) {
@@ -40,23 +100,28 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
   const { pathname, search } = useLocation()
   const nav = useNavigate()
   const { user, devSecret, logout } = useAuth()
-  const [collapsed, setCollapsed] = useState(() => {
+  const screens = Grid.useBreakpoint()
+  const mobile = screens.md === false
+  const compact = screens.lg === false
+  const [smallOpen, setSmallOpen] = useState(false)
+  const [desktopCollapsed, setDesktopCollapsed] = useState(() => {
     try { return localStorage.getItem('jinbang.sidebar.collapsed') === 'true' }
     catch { return false }
   })
+  const collapsed = compact ? !smallOpen : desktopCollapsed
+  useEffect(() => setSmallOpen(false), [mobile, compact])
   const toggleSidebar = () => {
-    const next = !collapsed
-    setCollapsed(next)
+    if (compact) return setSmallOpen(!smallOpen)
+    const next = !desktopCollapsed
+    setDesktopCollapsed(next)
     try { localStorage.setItem('jinbang.sidebar.collapsed', String(next)) }
     catch { /* Storage may be unavailable; keep the current session usable. */ }
   }
   const [pwOpen, setPwOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
-  const selected = pathname.startsWith('/kb') ? '/kb'
-    : pathname.startsWith('/settings') ? '/settings'
-    : pathname.startsWith('/users') ? '/users' : '/'
+  const { path: selected, title: section } = sections.find(({ path }) =>
+    pathname === path || pathname.startsWith(`${path}/`)) ?? sections[0]
   const isAdmin = user?.role === 'admin'
-  const section = selected === '/kb' ? '企业资料' : selected === '/settings' ? '系统设置' : selected === '/users' ? '用户与权限' : '投标项目'
   const page = pathname.endsWith('/workbench') ? new URLSearchParams(search).get('view') === 'review'
     ? { title: '检查并导出', description: '检查当前版本，处理问题，并导出正式投标文件。' }
     : { title: '准备投标文件', description: '准备本包资料与安排，生成商务和技术文件。' }
@@ -69,66 +134,53 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     : selected === '/users' ? { title: section, description: '管理团队账号、角色与价格数据访问权限。' }
     : { title: section, description: '从导入招标文件开始，有序推进每一个投标项目。' }
 
-
   return (
     <DashboardProvider key={user?.id}>
-    <Layout className="admin-shell">
-      <Sider className="admin-sidebar" breakpoint="lg" onBreakpoint={small => { if (small) setCollapsed(true) }} collapsed={collapsed} collapsedWidth={72} width={224}>
-        <Link to="/" className="admin-logo" aria-label="金榜首页">
-          <img className="admin-logo-icon" src="/logo.svg" alt="金榜" />
-          {!collapsed && <span className="admin-logo-name">金榜<small>JINBANG</small></span>}
-        </Link>
-        <div className="admin-navigation">
-        {!collapsed && <div className="admin-nav-label">工作空间</div>}
-        <Menu theme="dark" mode="inline" selectedKeys={[selected]}
-          onClick={() => { if (window.matchMedia('(max-width: 700px)').matches) setCollapsed(true) }}
-          items={[
-            { key: '/', icon: <FileSearchOutlined />, label: <Link to="/">投标项目</Link> },
-            { key: '/kb', icon: <DatabaseOutlined />, label: <Link to="/kb">企业资料</Link> },
-            { type: 'divider' },
-            ...(isAdmin ? [{ key: '/users', icon: <TeamOutlined />, label: <Link to="/users">用户与权限</Link> }] : []),
-            { key: '/settings', icon: <SettingOutlined />, label: <Link to="/settings">系统设置</Link> },
-          ]} />
-        </div>
-        <footer className="admin-sidebar-footer">
-          {!collapsed && <div className="admin-sidebar-signature"><span className="admin-signature-accent" /><strong>金榜 · 投标准备助手</strong><p>专业准备，从容投标</p></div>}
-          <SidebarHelp collapsed={collapsed} />
-        </footer>
-      </Sider>
-      {!collapsed && <button className="jb-nav-shade" aria-label="关闭侧栏" onClick={() => setCollapsed(true)} />}
-      <Layout className="admin-main">
-        <Header className="admin-header">
-          <Button type="text" className="admin-menu-toggle" aria-label={collapsed ? '展开导航' : '收起导航'} icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} onClick={toggleSidebar} />
-          <Breadcrumb items={page.title === section ? [{ title: section }] : [{ title: <Link to={selected}>{section}</Link> }, { title: page.title }]} />
-          <div className="admin-header-spacer" />
-          {user && !user.must_change_password && <DashboardTools />}
-          {user && (
-            <Dropdown menu={{ items: [
-              { key: 'profile', label: '个人资料', disabled: user.must_change_password, onClick: () => setProfileOpen(true) },
-              { key: 'pw', label: '修改密码', onClick: () => setPwOpen(true) },
-              { type: 'divider' },
-              { key: 'logout', label: '退出登录', onClick: () => { logout(); nav('/login') } },
-            ] }}>
-              <Space className="admin-user-menu">
-                <UserAvatar user={user} size={30} />
-                <span>{user.display_name || user.username}</span>
-                <Tag color={isAdmin ? 'gold' : 'blue'} style={{ marginInlineEnd: 0 }}>{user.role_cn}</Tag>
-                {user.can_view_price && <Tag color="green" style={{ marginInlineEnd: 0 }}>可见价格</Tag>}
-                <DownOutlined style={{ fontSize: 10 }} />
-              </Space>
-            </Dropdown>
-          )}
-        </Header>
-        <Content className="admin-content">
-          {pathname !== '/' && !pathname.startsWith('/projects/') && <div className="admin-page-heading"><div><h1>{page.title}</h1><p>{page.description}</p></div><span className="admin-workspace-label">{COMPANY_NAME}</span></div>}
-          {isAdmin && devSecret && <Alert type="warning" showIcon style={{ marginBottom: 16 }} message="系统正在使用默认安全密钥，存在账号冒用风险。请联系系统维护人员设置专用安全密钥（JB_SECRET_KEY）。" />}
-          {user?.must_change_password ? <Alert type="info" message="请先完成初始密码修改，再使用系统。" /> : children}
-        </Content>
-        <footer className="admin-copyright">{COPYRIGHT_NOTICE}</footer>
-      </Layout>
-      {profileOpen && <ProfileModal onClose={() => setProfileOpen(false)} />}
-      <PasswordModal open={pwOpen || !!user?.must_change_password} forced={!!user?.must_change_password} onClose={() => setPwOpen(false)} />
-    </Layout>
+      <DashboardHistory>
+        <Layout className="admin-shell">
+          {mobile ? <Drawer placement="left" width="min(280px, 86vw)" closable={false} destroyOnHidden
+            rootClassName="admin-mobile-nav" aria-label="导航菜单" styles={{ body: { padding: 0 } }}
+            open={smallOpen} onClose={() => setSmallOpen(false)}>
+            <Navigation selected={selected} isAdmin={isAdmin} collapsed={false} close={() => setSmallOpen(false)} />
+          </Drawer> : <Sider className="admin-sidebar" collapsed={collapsed} collapsedWidth={72} width={224}>
+            <Navigation selected={selected} isAdmin={isAdmin} collapsed={collapsed} />
+          </Sider>}
+          <Layout className="admin-main">
+            <Header className="admin-header">
+              <Button type="text" className="admin-menu-toggle" aria-label={collapsed ? '展开导航' : '收起导航'}
+                aria-expanded={!collapsed} icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} onClick={toggleSidebar} />
+              <Breadcrumb items={page.title === section ? [{ title: section }] : [{ title: <Link to={selected}>{section}</Link> }, { title: page.title }]} />
+              <div className="admin-header-spacer" />
+              {user && !user.must_change_password && <DashboardTools />}
+              {user && (
+                <Dropdown trigger={['click']} autoFocus menu={{ items: [
+                  { key: 'profile', label: '个人资料', disabled: user.must_change_password, onClick: () => setProfileOpen(true) },
+                  { key: 'pw', label: '修改密码', onClick: () => setPwOpen(true) },
+                  { type: 'divider' },
+                  { key: 'logout', label: '退出登录', onClick: () => { logout(); nav('/login') } },
+                ] }}>
+                  <button type="button" className="admin-user-menu" aria-haspopup="menu"
+                    aria-label={`用户菜单，${user.display_name || user.username}，${user.role_cn}${user.can_view_price ? '，可见价格' : ''}`}>
+                    <UserAvatar user={user} size={30} />
+                    <span className="admin-user-name">{user.display_name || user.username}</span>
+                    <Tag color={isAdmin ? 'gold' : 'blue'} style={{ marginInlineEnd: 0 }}>{user.role_cn}</Tag>
+                    {user.can_view_price && <Tag color="green" style={{ marginInlineEnd: 0 }}>可见价格</Tag>}
+                    <DownOutlined style={{ fontSize: 10 }} />
+                  </button>
+                </Dropdown>
+              )}
+            </Header>
+            <Content className="admin-content">
+              {pathname !== '/' && !pathname.startsWith('/projects/') && <div className="admin-page-heading"><div><h1>{page.title}</h1><p>{page.description}</p></div><span className="admin-workspace-label">{COMPANY_NAME}</span></div>}
+              {isAdmin && devSecret && <Alert type="warning" showIcon style={{ marginBottom: 16 }} message="系统正在使用默认安全密钥，存在账号冒用风险。请联系系统维护人员设置专用安全密钥（JB_SECRET_KEY）。" />}
+              {user?.must_change_password ? <Alert type="info" message="请先完成初始密码修改，再使用系统。" /> : children}
+            </Content>
+            <footer className="admin-copyright">{COPYRIGHT_NOTICE}</footer>
+          </Layout>
+          {profileOpen && <ProfileModal onClose={() => setProfileOpen(false)} />}
+          <PasswordModal open={pwOpen || !!user?.must_change_password} forced={!!user?.must_change_password} onClose={() => setPwOpen(false)} />
+        </Layout>
+      </DashboardHistory>
     </DashboardProvider>
   )
 }

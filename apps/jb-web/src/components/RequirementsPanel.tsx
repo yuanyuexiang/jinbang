@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Card, Checkbox, Collapse, Drawer, Empty, Input, Select, Space, Spin, Table, Tag, Typography, message } from 'antd'
 import { api, fmtUtc, RequirementRow } from '../api'
@@ -77,8 +77,8 @@ export default function RequirementsPanel() {
               {check.url && <a href={check.url} target="_blank" rel="noreferrer">{check.source_label}</a>}
               {check.title === '本次授权'
                 ? <Button size="small" type="link" style={{ padding: 0 }} onClick={() => nav(`${returnTo}&task=authorization`)}>处理本次授权</Button>
-                : <><a href={`/kb/${encodeURIComponent(profile)}?tab=${check.tab}&returnTo=${encodeURIComponent(returnTo)}`}>查看企业资料</a>
-                  {check.import_kind && <a href={`/kb/${encodeURIComponent(profile)}?tab=main&enrich=attachment&enrichKind=${encodeURIComponent(check.import_kind)}&returnTo=${encodeURIComponent(returnTo)}`}>补全企业资料</a>}</>}
+                : <><Link to={`/kb/${encodeURIComponent(profile)}?tab=${check.tab}&returnTo=${encodeURIComponent(returnTo)}`}>查看企业资料</Link>
+                  {check.import_kind && <Link to={`/kb/${encodeURIComponent(profile)}?tab=main&enrich=attachment&enrichKind=${encodeURIComponent(check.import_kind)}&returnTo=${encodeURIComponent(returnTo)}`}>补全企业资料</Link>}</>}
             </Space>
           </div>)}
         </Space> }]} />}

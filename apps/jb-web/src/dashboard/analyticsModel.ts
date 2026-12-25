@@ -38,3 +38,11 @@ export function workload(rows: DashboardRow[]): Group[] {
   }
   return [...owners.values()].sort((a, b) => b.rows.length - a.rows.length).concat(unassigned)
 }
+
+export type AnalysisSelection = { period: Period; filter?: Pick<Group, 'key' | 'label'> }
+
+// 待办可能已被处理。原分组消失时仍展示空结果，避免返回后误把全部项目当成该组。
+export function analysisDetail(rows: DashboardRow[], groups: Group[], filter?: AnalysisSelection['filter']) {
+  if (!filter) return { label: '全部', rows }
+  return groups.find(group => group.key === filter.key) ?? { ...filter, rows: [] }
+}

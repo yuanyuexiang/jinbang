@@ -7,7 +7,7 @@ const source = readFileSync(new URL('../src/dashboard/analyticsModel.ts', import
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
 })
-const { dailyProjects, workload } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { analysisDetail, dailyProjects, workload } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 
 test('新增趋势按北京时间跨年、补空日期，并保留可下钻的项目', () => {
   const now = Date.parse('2026-12-31T16:00:03Z')
@@ -35,4 +35,13 @@ test('负载按负责人 ID 区分同名成员、排除已递交及已结束项�
   assert.notEqual(groups[0].key, groups[1].key)
   assert.equal(groups[2].label, '未分配')
   assert.deepEqual(workload([])[0].rows, [])
+})
+
+test('从工作台返回后按稳定分组标识更新明细，成员已办完时不回退到全部', () => {
+  const row = id => ({ project: { assignee: { id, name: '同名成员' }, outcome: '' } })
+  const a = row('a'), b = row('b')
+  const selection = { key: 'owner-a', label: '同名成员' }
+  assert.deepEqual(analysisDetail([a, b], workload([b, a]), selection).rows, [a])
+  assert.deepEqual(analysisDetail([b], workload([b]), selection).rows, [])
+  assert.deepEqual(analysisDetail([b], workload([b])).rows, [b])
 })

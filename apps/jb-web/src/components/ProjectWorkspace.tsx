@@ -9,6 +9,7 @@ import { useAuth } from '../auth'
 import { errorMessage } from '../uiLabels'
 import { nextProjectAction, packageIndex, projectReady, ProjectSelection, ProjectView, projectUrl } from '../projectNavigation'
 import BidSchedule, { DeadlineBadge } from './BidSchedule'
+import { useDashboardReturn } from '../dashboard/DashboardHistory'
 import './ProjectWorkspace.css'
 
 interface Workspace {
@@ -46,6 +47,7 @@ function WorkspaceContent({ id }: { id: string }) {
   const [params, setParams] = useSearchParams()
   const { pathname } = useLocation()
   const nav = useNavigate()
+  const dashboard = useDashboardReturn()
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [scheduleOpen, setScheduleOpen] = useState(false)
   const [selectionLocked, setSelectionLocked] = useState(false)
@@ -102,12 +104,12 @@ function WorkspaceContent({ id }: { id: string }) {
           <DeadlineBadge value={project.deadline} />
         </Space>
           <Typography.Title level={1}>{project.batch_name || project.filename}</Typography.Title></div>
-        <Space wrap>
+        <Space wrap className="project-workspace-buttons">
           {active !== 'overview' && <Button icon={<CalendarOutlined />} aria-expanded={scheduleOpen}
             aria-controls="project-bid-schedule" onClick={() => setScheduleOpen(open => !open)}>
             投标日程 {scheduleOpen ? <UpOutlined /> : <DownOutlined />}
           </Button>}
-          <Button onClick={() => nav('/')}>全部投标项目</Button>
+          <Button onClick={dashboard.go}>{dashboard.label}</Button>
           <Button onClick={() => setDetailsOpen(true)}>项目信息</Button></Space>
       </div>
       <div className="project-workspace-selection">

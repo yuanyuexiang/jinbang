@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Empty, Input, Progress, Segmented, Skeleton, Spin, Upload, message } from 'antd'
-import { AppstoreOutlined, ArrowRightOutlined, BarChartOutlined, ClockCircleOutlined, FileTextOutlined,
-  InboxOutlined, OrderedListOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, ThunderboltFilled,
+import { AppstoreOutlined, BarChartOutlined, ClockCircleOutlined, FileTextOutlined,
+  InboxOutlined, OrderedListOutlined, PlusOutlined, ReloadOutlined, SearchOutlined,
   UserSwitchOutlined, WarningOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { useAuth } from '../auth'
@@ -13,7 +13,9 @@ import { useTask } from '../useTask'
 import { useWorkspaceIndex } from '../dashboard/DashboardTools'
 import { Board, ProjectList } from '../dashboard/ProjectViews'
 import Analytics from '../dashboard/Analytics'
-import { filterRows, priorities, searchRows, type Metric, type Scope } from '../dashboard/model'
+import PriorityPanel from '../dashboard/PriorityPanel'
+import { useDashboardView } from '../dashboard/DashboardHistory'
+import { dashboardResults, filterRows, type Metric, type Scope } from '../dashboard/model'
 
 const stats = [
   { key: 'total', title: '在投项目', icon: FileTextOutlined, hint: '当前搜索范围内的项目总数。在投项目包括已递交、待结果的项目。' },
@@ -71,30 +73,39 @@ export default function ProjectsPage() {
   const uid = useAuth(s => s.user?.id)
   const [params, setParams] = useSearchParams()
   const [showUpload, setShowUpload] = useState(false)
-  const [analysis, setAnalysis] = useState(false)
-  const [search, setSearch] = useState('')
+  const { analysis, search, page, update } = useDashboardView()
   const scope = scopes.find(s => s.value === params.get('scope'))?.value ?? 'active'
   const metric: Metric = scope === 'closed' ? 'total' : stats.find(s => s.key === params.get('filter'))?.key ?? 'total'
   const board = params.get('view') === 'board'
   const mine = params.get('owner') === 'me'
-  const set = (fields: Record<string, string>) => setParams(current => {
-    const next = new URLSearchParams(current)
-    for (const [key, value] of Object.entries(fields)) value ? next.set(key, value) : next.delete(key)
-    return next
-  }, { replace: true })
+  const set = (fields: Record<string, string>) => {
+    if (!fields.view) update({ page: 1 })
+    setParams(current => {
+      const next = new URLSearchParams(current)
+      for (const [key, value] of Object.entries(fields)) value ? next.set(key, value) : next.delete(key)
+      return next
+    }, { replace: true })
+  }
 
   const first = !rows.length && !loading && !error
-  const matching = searchRows(rows.filter(r =>
-    (scope === 'all' || r.project.active === (scope === 'active')) &&
-    (!mine || r.project.assignee?.id === uid)), search)
-  const visible = filterRows(matching, metric)
-  const attention = priorities(visible)
+  const { matching, visible, focus } = dashboardResults(rows, { scope, metric, search, owner: mine ? uid : undefined })
   const activeTitle = scope === 'active' ? '在投项目' : scope === 'closed' ? '已结束项目' : '全部项目'
+  const metricLabel = metric === 'total' ? '' : stats.find(s => s.key === metric)?.title
+  const range = [activeTitle, mine && '我负责的', metricLabel, search.trim() && `“${search.trim()}”`].filter(Boolean).join(' · ')
+  const clear = () => {
+    update({ search: '' })
+    set({ scope: 'all', filter: '', owner: '' })
+  }
   return <div className="jb-home">
     <header className="jb-home-title">
       <h1>投标工作台</h1>
-      <div>
-        <Button icon={<BarChartOutlined />} onClick={() => setAnalysis(true)}>项目分析</Button>
+      {!first && <div className="jb-filters">
+        <Segmented options={scopes} value={scope} onChange={v => set({ scope: v, filter: '' })} />
+        <Button size="small" aria-pressed={mine} type={mine ? 'primary' : 'text'}
+          onClick={() => set({ owner: mine ? '' : 'me' })}>我负责的</Button>
+      </div>}
+      <div className="jb-home-tools">
+        <Button icon={<BarChartOutlined />} onClick={() => update({ analysis: { period: 7 } })}>项目分析</Button>
         {!first && <Button type="primary" icon={<PlusOutlined />} aria-expanded={showUpload}
           onClick={() => setShowUpload(!showUpload)}>{showUpload ? '收起上传' : '新建项目'}</Button>}
       </div>
@@ -105,14 +116,8 @@ export default function ProjectsPage() {
     {partial && scope !== 'closed' && <Alert type="warning" showIcon message="部分采购包状态暂时无法核实，风险和待办统计可能不完整。"
       action={<Button onClick={retry} size="small">重试</Button>} />}
     {loading ? <Skeleton active paragraph={{ rows: 6 }} /> : !first && <>
-      <div className="jb-filters">
-        <Segmented options={scopes} value={scope} onChange={v => set({ scope: v, filter: '' })} />
-        <Button size="small" aria-pressed={mine} type={mine ? 'primary' : 'text'}
-          onClick={() => set({ owner: mine ? '' : 'me' })}>我负责的</Button>
-        <Input aria-label="搜索投标项目" prefix={<SearchOutlined />} placeholder="搜索项目、批次、包号或负责人"
-          allowClear value={search} onChange={e => setSearch(e.target.value)} />
-      </div>
-      {scope !== 'closed' && <div className="jb-stats">
+      {!board && !checking && focus.length > 0 && <PriorityPanel items={focus} onTasks={() => open('tasks')} />}
+      {scope !== 'closed' && <div className="jb-stats" role="group" aria-label="按指标筛选项目">
         {stats.map(({ key, title, hint, icon: Icon }) => <button type="button" key={key} title={hint} className={`jb-stat-${key}`}
           aria-pressed={metric === key} onClick={() => set({ filter: metric === key || key === 'total' ? '' : key })}>
           <span><Icon /></span>
@@ -120,35 +125,25 @@ export default function ProjectsPage() {
             '—' : filterRows(matching, key).length}</strong></div>
         </button>)}
       </div>}
-      {attention.length > 0 && <section className="jb-panel jb-priority">
-        <header><h2><ThunderboltFilled />优先处理</h2>
-          <button onClick={() => open('tasks')}>全部待办 <ArrowRightOutlined /></button>
-        </header>
-        {attention.slice(0, 2).map(row =>
-          <Link key={row.project.id} to={row.url}>
-            <span className={`jb-deadline-tag jb-${row.deadline.tone}`} title={row.project.deadline}>
-              {row.deadline.label}{row.deadline.dueSoon && !row.deadline.label.includes('分钟') && ' ' + row.project.deadline.slice(-5)}
-            </span>
-            <strong title={row.title}>{row.title}</strong>
-            <span className="jb-priority-detail">{[row.target?.label, row.reason].filter(Boolean).join(' · ')}</span>
-            <span className="jb-priority-action">{row.action} <ArrowRightOutlined /></span>
-          </Link>)}
-      </section>}
       <section className="jb-panel jb-projects">
         <header>
-          <h2>{metric === 'total' ? '项目列表' : stats.find(s => s.key === metric)?.title}
-            <span aria-live="polite">{visible.length}</span></h2>
+          <h2>{metricLabel || (board ? '项目看板' : '项目列表')}<span aria-live="polite">{visible.length}</span></h2>
           {checking && <Spin size="small" />}
           {metric !== 'total' && <Button type="link" size="small" onClick={() => set({ filter: '' })}>清除筛选</Button>}
+          <Input aria-label="搜索投标项目" prefix={<SearchOutlined />} placeholder="筛选项目、批次、包号或负责人"
+            allowClear value={search} onChange={e => update({ search: e.target.value, page: 1 })} />
           <Segmented size="small" value={board ? 'board' : 'list'} onChange={v => set({ view: v })}
             options={[{ value: 'list', icon: <OrderedListOutlined />, label: '列表' },
               { value: 'board', icon: <AppstoreOutlined />, label: '看板' }]} />
         </header>
         {!visible.length ? <Empty description={checking ? '正在核对各包状态' : '没有符合条件的项目'}>
-          {!checking && <Button onClick={() => { setSearch(''); set({ scope: 'all', filter: '', owner: '' }) }}>查看全部项目</Button>}
-        </Empty> : board ? <Board rows={visible} /> : <ProjectList key={params.toString() + search} rows={visible} />}
+          {!checking && <Button onClick={clear}>查看全部项目</Button>}
+        </Empty> : board ? <Board rows={visible} allRows={rows} />
+          : <ProjectList rows={visible} page={page} onPage={page => update({ page })} />}
       </section>
     </>}
-    {analysis && <Analytics rows={matching} onClose={() => setAnalysis(false)} />}
+    {analysis && <Analytics rows={visible} range={range} selection={analysis} loading={loading || checking}
+      incomplete={!!error || partial} onChange={analysis => update({ analysis })}
+      onClose={() => update({ analysis: undefined })} />}
   </div>
 }

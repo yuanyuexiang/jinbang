@@ -7,6 +7,12 @@ export function projectView(raw: string | null): ProjectView {
   return raw === 'generate' || raw === 'review' ? raw : 'prepare'
 }
 
+/** 企业资料页只接受指向本应用投标办理页的返回地址。 */
+export function projectReturnTo(value: string | null) {
+  return value && /^\/projects\/[a-z0-9]+\/(?:workbench|qualify)(?:\?[^#]*)?$/.test(value)
+    ? value : null
+}
+
 export function taskActive(status: string) {
   return status === 'queued' || status === 'running'
 }

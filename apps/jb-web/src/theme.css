@@ -1,0 +1,12 @@
+/* 抽屉与弹窗挂在 body 上，和工作台共用同一组业务色。 */
+:root {
+  --jb-navy: #102c4c;
+  --jb-gold: #ffdda4;
+  --jb-ink: #182f4e;
+  --jb-muted: #5f7187;
+  --jb-line: #e3e9f0;
+  --jb-link: #1b58ba;
+  --jb-risk: #b83836;
+  --jb-due: #975806;
+  --jb-ready: #007962;
+}

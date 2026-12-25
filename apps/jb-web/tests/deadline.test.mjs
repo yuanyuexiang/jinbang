@@ -7,7 +7,9 @@ const source = readFileSync(new URL('../src/deadline.ts', import.meta.url), 'utf
 const code = ts.transpileModule(source, { compilerOptions: {
   module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020,
 } }).outputText
-const { deadlineInfo, bidSchedule } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
+const { deadlineInfo, bidSchedule, scheduleTimeline } = await import(
+  `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`,
+)
 const minute = 60_000
 const day = 1440 * minute
 const value = '2027-01-01 09:30'
@@ -20,7 +22,7 @@ test('the exact Beijing submission minute is already closed, including within th
   assert.match(before.label, /今天.*1 分钟/)
   for (const now of [deadline, deadline + 10 * minute, deadline + day]) {
     const info = deadlineInfo(value, now)
-    assert.deepEqual(info, { label: '已截止', tone: 'late', dueSoon: false, overdue: true, timestamp: deadline })
+    assert.deepEqual(info, { label: '已截止', summary: value + ' 已截止', tone: 'late', dueSoon: false, overdue: true, timestamp: deadline })
   }
 })
 
@@ -45,7 +47,8 @@ test('incomplete times and impossible dates never turn into a fabricated deadlin
   for (const raw of ['', '同投标截止时间', '2027-01-01', '2027年1月1日', '2027-02-29 11:00',
     '2027-04-31 09:30', '2027-13-01 10:30', '2027-01-01 24:00', '2027-01-01 09:60']) {
     assert.deepEqual(deadlineInfo(raw, deadline), {
-      label: '待核对', tone: 'unknown', timestamp: null, overdue: false, dueSoon: false,
+      label: '待核对', summary: raw ? raw + ' · 时间待核对' : '截止时间待核对',
+      tone: 'unknown', timestamp: null, overdue: false, dueSoon: false,
     })
   }
 })
@@ -89,4 +92,63 @@ test('a relative opening note alone is shown without inventing a clock time', ()
   const opening = events.find(event => event.title === '开标')
   assert.equal(opening.display, '另行通知')
   assert.equal(opening.timestamp, null)
+})
+
+test('the Beijing clock and countdown switch at midnight and at the deadline minute', () => {
+  const project = { deadline: value, open_time: value, deadline_manual: false, key_terms: {} }
+  const clock = now => scheduleTimeline(project, now)
+  const midnight = Date.parse('2026-12-31T16:00:00Z')
+  const before = clock(midnight - minute)
+  assert.equal(before.today, '2026-12-31 23:59')
+  assert.equal(before.events[0].hint, '明天 · 剩 9 小时 31 分')
+  assert.equal(clock(midnight).events[0].hint, '今天 · 剩 9 小时 30 分')
+  assert.equal(clock(deadline - day).events[0].hint, '明天 · 剩 24 小时')
+  assert.equal(clock(deadline - day - 1).events[0].hint, '明天')
+  const tied = clock(deadline - 1).events.filter(event => event.state === 'next')
+  assert.deepEqual(tied.map(e => e.title), ['投标截止', '开标'])
+  assert.equal(tied[0].hint, '今天 · 剩 1 分钟')
+  const due = clock(deadline).events
+  assert.ok(due.every(event => event.state !== 'next'))
+  assert.deepEqual(due.slice(0, 2).map(e => e.hint), ['今天 · 已截止', '今天 · 时间已到'])
+})
+
+test('derived dates cannot replace the next known time or trigger an expiry', () => {
+  const project = {
+    deadline: value, open_time: '', deadline_manual: false,
+    key_terms: {
+      clarify_deadline: '2026-12-30 09:30（2.2.1 倒推，需核对）',
+      registration_deadline: '2026-12-31 09:30', response_deadline: '2026-12-31 10:00',
+    },
+  }
+  const now = deadline - day - 30 * minute
+  const { events } = scheduleTimeline(project, now)
+  assert.deepEqual(events.map(e => e.state), ['derived', 'derived', 'next', 'future', 'unknown'])
+  assert.deepEqual(events.map(e => e.hint), ['昨天', '今天', '今天 · 剩 1 小时', '明天', ''])
+  assert.equal(scheduleTimeline(project, now + 60 * minute).events[3].state, 'next')
+})
+
+test('date-only, missing and manually cleared times never get countdowns', () => {
+  const { events } = scheduleTimeline({
+    deadline: '', open_time: '', deadline_manual: true,
+    key_terms: {
+      bid_deadline: value, bid_open_time: value, response_deadline: '2026-12-31',
+      registration_deadline: '2027-01-01', clarify_deadline: '请以补充公告为准',
+    },
+  }, deadline - minute)
+  assert.ok(events.every(e => e.state !== 'past' && e.state !== 'next' && e.state !== 'future'))
+  assert.equal(events[0].hint, '昨天 · 时点待核对')
+  assert.equal(events[1].hint, '今天 · 时点待核对')
+  assert.equal(events[1].state, 'derived')
+  assert.equal(events[2].hint, '请核对原文')
+  assert.equal(events[3].display, '待核对')
+  assert.equal(events[3].note, value)
+})
+
+test('首页优先事项按北京时间显示中文时刻，保留日期不明和已截止提示', () => {
+  const display = (text, now) => deadlineInfo(text, now).summary
+  assert.equal(display('2027年1月1日9时30分', deadline - day), '明天 09:30 截止')
+  assert.equal(display('2027年1月1日', deadline), '2027年1月1日 · 时间待核对')
+  assert.equal(display('', deadline), '截止时间待核对')
+  assert.equal(display(value, deadline), value + ' 已截止')
+  assert.equal(display(value, deadline - minute), '今天 09:30 截止 · 剩 1 分钟')
 })

@@ -85,6 +85,12 @@ export function dashboardRow(project: Project, state: ProjectSnapshot | undefine
   return { ...details, ...packageStep(id, target) }
 }
 
+export function rowStatus(row: DashboardRow) {
+  if (row.project.outcome) return row.project.outcome_cn
+  if (!row.risk) return row.lane
+  return row.target && !risk(row.target) ? '其他包需处理' : '需处理'
+}
+
 export function filterRows(rows: DashboardRow[], metric: Metric) {
   if (metric === 'total') return rows
   if (metric === 'due') return rows.filter(r => !r.project.outcome && r.deadline.dueSoon)
@@ -140,4 +146,18 @@ export function moveCard(ids: string[], from: string, to: string) {
   const next = ids.filter(id => id !== from)
   next.splice(ids.indexOf(to), 0, from)
   return next
+}
+
+// 先在可见范围内匹配项目与采购包，再应用指标。列表、看板、分析共用同一组目标包。
+export function dashboardResults(rows: DashboardRow[], selection: {
+  scope: Scope; metric: Metric; search: string; owner?: string
+}) {
+  const { scope, metric, search, owner } = selection
+  const matching = searchRows(rows.filter(({ project }) =>
+    (scope === 'all' || project.active === (scope === 'active')) &&
+    (!owner || project.assignee?.id === owner)), search)
+  const visible = filterRows(matching, metric)
+  const focus = scope === 'closed' || metric !== 'total' || search.trim()
+    ? [] : priorities(visible).slice(0, 3)
+  return { matching, visible, focus }
 }
