@@ -91,7 +91,9 @@ jobs:
           JB_API_IMAGE: jinbang-api:ci
           JB_WEB_IMAGE: jinbang-web:ci
         run: |
-          bash -n deploy/deploy.sh deploy/init-production.sh
+          for script in deploy/*.sh; do
+            bash -n "$script"
+          done
           docker compose -f deploy/compose.prod.yml config --quiet
           ssh-keygen -F '[112.2.90.246]:40022' -f deploy/known_hosts >/dev/null
 
@@ -148,12 +150,8 @@ jobs:
             exit 1
           }
           printf '%s' "$REGISTRY_PASSWORD" | docker login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
-          ssh -p "$DEPLOY_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-            'docker compose version && command -v python3 && command -v flock && command -v curl'
       - name: Initialize production environment (preserve existing configuration)
-        run: |
-          ssh -p "$DEPLOY_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-            'bash -s' < deploy/init-production.sh
+        run: bash deploy/ci-ssh.sh init
       - name: Build and publish commit-tagged images
         run: |
           docker build --build-arg PIP_INDEX_URL=https://pypi.org/simple \
@@ -181,28 +179,7 @@ jobs:
         env:
           REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
           REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
-        run: |
-          release="/opt/jinbang/releases/$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          printf '%s\n' "JB_API_IMAGE=$IMAGE_PREFIX-api:$GITHUB_SHA" \
-            "JB_WEB_IMAGE=$IMAGE_PREFIX-web:$GITHUB_SHA" \
-            "JB_POSTGRES_IMAGE=$JB_POSTGRES_IMAGE" "JB_REDIS_IMAGE=$JB_REDIS_IMAGE" > release.env
-          ssh -p "$DEPLOY_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-            "mkdir -p '$release'"
-          scp -P "$DEPLOY_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            deploy/compose.prod.yml deploy/deploy.sh release.env "$DEPLOY_USER@$DEPLOY_HOST:$release/"
-          # Keep registry credentials in an isolated config only for this SSH session.
-          printf -v remote_deploy '%q ' bash -c '
-            set -Eeuo pipefail
-            umask 077
-            DOCKER_CONFIG=$(mktemp -d)
-            export DOCKER_CONFIG
-            cleanup() { rm -rf "$DOCKER_CONFIG"; }
-            trap cleanup EXIT
-            docker login "$1" -u "$2" --password-stdin
-            bash "$3/deploy.sh" "$3"
-          ' bash "$REGISTRY" "$REGISTRY_USERNAME" "$release"
-          printf '%s' "$REGISTRY_PASSWORD" | ssh -p "$DEPLOY_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            "$DEPLOY_USER@$DEPLOY_HOST" "$remote_deploy"
+        run: bash deploy/ci-ssh.sh release
       - name: Verify public website and API
         run: |
           site_url="${DEPLOY_WEB_URL%/}"
