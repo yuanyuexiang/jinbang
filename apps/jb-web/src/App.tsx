@@ -22,16 +22,17 @@ function ProfileRedirect() {
 }
 
 function HomeRedirect() {
-  const user = useAuth(s => s.user)
   const { search } = useLocation()
-  return <Navigate to={homeTarget(user?.id ?? '', search)} replace />
+  return <Navigate to={homeTarget(search)} replace />
 }
 
 /** 未登录 → 登录页（带回跳）；管理员专属路由对成员重定向首页。 */
 function Guard({ admin, children }: { admin?: boolean; children: JSX.Element }) {
-  const { user, loaded } = useAuth()
+  const { user, loaded, signedOut } = useAuth()
   const loc = useLocation()
   if (!loaded) return <Spin style={{ display: 'block', margin: '20vh auto' }} />
+  // 主动退出不携带上一账号的页面地址。访客打开的直达链接保留原目标。
+  if (!user && signedOut) return <Navigate to="/login" replace />
   if (!user) return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname + loc.search)}`} replace />
   if (admin && user.role !== 'admin') return <Navigate to="/" replace />
   return children

@@ -1,8 +1,8 @@
 import { errorMessage } from '../uiLabels'
 import { type ReactNode, useEffect, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { Alert, Breadcrumb, Button, Drawer, Dropdown, Form, Grid, Input, Layout, Modal, Tag, Tooltip, message } from 'antd'
-import { CheckOutlined, CloseOutlined, DashboardOutlined, DatabaseOutlined, DownOutlined, MenuFoldOutlined, MenuUnfoldOutlined, FileSearchOutlined, SettingOutlined, TeamOutlined } from '@ant-design/icons'
+import { CloseOutlined, DashboardOutlined, DatabaseOutlined, DownOutlined, MenuFoldOutlined, MenuUnfoldOutlined, FileSearchOutlined, SettingOutlined, TeamOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import './AdminLayout.css'
@@ -12,17 +12,13 @@ import UserAvatar from '../components/UserAvatar'
 import ProfileModal from '../components/ProfileModal'
 import { DashboardProvider, DashboardTools } from '../dashboard/DashboardTools'
 import { DashboardHistory } from '../dashboard/DashboardHistory'
-import { preferredHome, saveHome, type HomePage } from '../dashboard/home'
 
 const { Sider, Header, Content } = Layout
 
-const homePages = [
-  { path: '/dashboard', title: '投标总览', icon: DashboardOutlined },
-  { path: '/projects', title: '投标项目', icon: FileSearchOutlined },
-] as const
 const navigation = [
   { label: '工作空间', links: [
-    ...homePages,
+    { path: '/dashboard', title: '投标总览', icon: DashboardOutlined },
+    { path: '/projects', title: '投标项目', icon: FileSearchOutlined },
     { path: '/kb', title: '企业资料', icon: DatabaseOutlined },
   ] },
   { label: '系统管理', links: [
@@ -37,7 +33,7 @@ function Navigation({ selected, isAdmin, collapsed, close }: {
 }) {
   return <div className={`admin-sidebar-panel${collapsed ? ' is-compact' : ''}`}>
     <div className="admin-brand">
-      <Link to="/" className="admin-logo" aria-label="金榜首页" onClick={close}>
+      <Link to="/dashboard" className="admin-logo" aria-label="金榜首页" onClick={close}>
         <img className="admin-logo-icon" src="/logo.svg" alt="" />
         <span className="admin-logo-name">金榜<small>JINBANG</small></span>
       </Link>
@@ -94,7 +90,6 @@ function PasswordModal({ open, onClose, forced }: { open: boolean; onClose: () =
 export default function AdminLayout({ children }: { children: ReactNode }) {
   const { pathname: rawPath, search } = useLocation()
   const pathname = rawPath.toLowerCase().replace(/\/+$/, '') || '/'
-  const nav = useNavigate()
   const { user, devSecret, logout } = useAuth()
   const screens = Grid.useBreakpoint()
   const mobile = screens.md === false
@@ -115,15 +110,6 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
   }
   const [pwOpen, setPwOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
-  const [home, setHome] = useState(() => preferredHome(user?.id ?? ''))
-  const chooseHome = (path: HomePage, title: string) => {
-    if (!user || !saveHome(user.id, path)) {
-      message.warning('浏览器未能保存首页偏好，请检查本地存储设置')
-      return
-    }
-    setHome(path)
-    message.success(`本机默认首页已设为「${title}」`)
-  }
   const { path: selected, title: section } = sections.find(({ path }) =>
     pathname === path || pathname.startsWith(`${path}/`)) ?? sections[0]
   const isAdmin = user?.role === 'admin'
@@ -158,19 +144,11 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
               <div className="admin-header-spacer" />
               {user && !user.must_change_password && <DashboardTools />}
               {user && (
-                <Dropdown trigger={['click']} autoFocus
-                  onOpenChange={open => { if (open) setHome(preferredHome(user.id)) }}
-                  menu={{ selectable: true, selectedKeys: [home], items: [
+                <Dropdown trigger={['click']} autoFocus menu={{ items: [
                   { key: 'profile', label: '个人资料', disabled: user.must_change_password, onClick: () => setProfileOpen(true) },
                   { key: 'pw', label: '修改密码', onClick: () => setPwOpen(true) },
                   { type: 'divider' },
-                  { type: 'group', label: '默认首页（本机）', children: homePages.map(({ path, title }) => ({
-                    key: path, label: title, role: 'menuitemradio', 'aria-checked': home === path,
-                    extra: home === path ? <CheckOutlined aria-hidden="true" /> : undefined,
-                    disabled: user.must_change_password, onClick: () => chooseHome(path, title),
-                  })) },
-                  { type: 'divider' },
-                  { key: 'logout', label: '退出登录', onClick: () => { logout(); nav('/login') } },
+                  { key: 'logout', label: '退出登录', onClick: logout },
                 ] }}>
                   <button type="button" className="admin-user-menu" aria-haspopup="menu"
                     aria-label={`用户菜单，${user.display_name || user.username}，${user.role_cn}${user.can_view_price ? '，可见价格' : ''}`}>
