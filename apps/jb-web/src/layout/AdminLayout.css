@@ -14,30 +14,30 @@ body:has(.admin-shell) { margin: 0; }
 .admin-logo-name { font-size: 23px; letter-spacing: 3px; font-weight: 600; line-height: 1.25; white-space: nowrap; }
 .admin-logo-name small { display: block; font-size: 9px; letter-spacing: 3px; color: #b0c5e1; margin-top: 4px; font-weight: 400; }
 .admin-navigation { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: #ffffff30 transparent; }
-.admin-nav-track { position: relative; margin: 8px 12px 16px; --row-height: 46px; }
+.admin-nav-track { margin: 8px 12px 16px; }
 .admin-nav-track [role="group"] + [role="group"] { margin-top: 26px; }
 .admin-nav-label {
   display: flex; align-items: center; gap: 12px; height: 20px; padding: 0 16px; margin-bottom: 9px;
   color: #a3bad5; font-size: 11px; letter-spacing: 1px; white-space: nowrap;
 }
 .admin-nav-label::after { content: ''; flex: 1; height: 1px; background: #ffffff24; }
-.admin-nav-highlight { position: absolute; inset: 0 0 auto; height: var(--row-height); pointer-events: none; }
-/* 抽屉打开后才有布局，直接在选中链接上绘制高亮，避免首次打开时读到零偏移。 */
-.admin-nav-highlight, .admin-mobile-nav .admin-nav-link[aria-current] {
-  border-radius: 10px;
-  background: linear-gradient(100deg, #ffffff26, #ffffff12); box-shadow: inset 0 0 0 1px #ffffff0c;
-}
-.admin-nav-highlight::before, .admin-mobile-nav .admin-nav-link[aria-current]::before {
-  content: ''; position: absolute; left: 0; top: 13px; height: 20px; width: 3px; border-radius: 4px; background: var(--jb-gold);
-}
 .admin-nav-link {
   position: relative; display: flex; align-items: center; gap: 13px; border-radius: 10px;
-  height: var(--row-height); padding-inline: 16px; color: #ceddf1; font-size: 14px; white-space: nowrap;
+  height: 46px; padding-inline: 16px; color: #ceddf1; font-size: 14px; white-space: nowrap;
 }
 .admin-nav-link + .admin-nav-link { margin-top: 6px; }
 .admin-nav-link .anticon { flex-shrink: 0; font-size: 18px; }
-.admin-nav-link:hover { color: #fff; background: #ffffff0d; }
-.admin-nav-link[aria-current] { color: #fff; font-weight: 600; }
+.admin-nav-link:not([aria-current]):hover { color: #fff; background: #ffffff0d; }
+/* 高亮跟随当前路由对应的链接，折叠、分组和移动端抽屉共用同一选中状态。 */
+.admin-nav-link[aria-current] { isolation: isolate; color: #fff; font-weight: 600; }
+.admin-nav-link[aria-current]::before {
+  content: ''; position: absolute; left: 0; top: 13px; height: 20px; width: 3px; border-radius: 4px;
+  background: var(--jb-gold); pointer-events: none;
+}
+.admin-nav-link[aria-current]::after {
+  content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(100deg, #ffffff26, #ffffff12); box-shadow: inset 0 0 0 1px #ffffff0c;
+}
 .admin-nav-link[aria-current] .anticon { color: var(--jb-gold); }
 .admin-sidebar-panel :is(a, button, .ant-menu-item):focus-visible { outline: 2px solid var(--jb-gold); outline-offset: -2px; }
 .is-compact .admin-brand { padding-inline: 17px; }
@@ -255,8 +255,11 @@ body:has(.admin-shell) { margin: 0; }
   .admin-header .ant-breadcrumb ol li:first-child:not(:last-child), .admin-header .ant-breadcrumb-separator { display: none; }
   .admin-header-spacer { display: none; }
 }
+@keyframes admin-nav-enter {
+  from { opacity: 0; transform: translateX(-16px); }
+}
 @media (prefers-reduced-motion: no-preference) {
-  .admin-nav-highlight { transition: transform .23s cubic-bezier(.25,.8,.3,1); }
+  .admin-nav-link[aria-current]::after { animation: admin-nav-enter .18s ease-out; }
   .admin-logo-name, .admin-nav-title { transition: opacity .12s; }
   .admin-nav-link, .admin-brand, .admin-user-menu { transition: color .15s, background-color .15s, padding .2s; }
 }

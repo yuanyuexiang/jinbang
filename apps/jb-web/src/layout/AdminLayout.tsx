@@ -1,5 +1,5 @@
 import { errorMessage } from '../uiLabels'
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Alert, Breadcrumb, Button, Drawer, Dropdown, Form, Grid, Input, Layout, Modal, Tag, Tooltip, message } from 'antd'
 import { CloseOutlined, DatabaseOutlined, DownOutlined, MenuFoldOutlined, MenuUnfoldOutlined, FileSearchOutlined, SettingOutlined, TeamOutlined } from '@ant-design/icons'
@@ -30,15 +30,6 @@ const sections = navigation.flatMap(group => group.links)
 function Navigation({ selected, isAdmin, collapsed, close }: {
   selected: string; isAdmin: boolean; collapsed: boolean; close?: () => void
 }) {
-  const current = useRef<HTMLAnchorElement>(null)
-  const highlight = useRef<HTMLDivElement>(null)
-  // 按实际链接位置移动选中背景，兼容不同权限下的菜单数量。
-  useLayoutEffect(() => {
-    if (highlight.current && current.current) {
-      highlight.current.style.transform = `translateY(${current.current.offsetTop}px)`
-    }
-  }, [selected, isAdmin, collapsed])
-
   return <div className={`admin-sidebar-panel${collapsed ? ' is-compact' : ''}`}>
     <div className="admin-brand">
       <Link to="/" className="admin-logo" aria-label="金榜首页" onClick={close}>
@@ -49,14 +40,13 @@ function Navigation({ selected, isAdmin, collapsed, close }: {
     </div>
     <nav className="admin-navigation" aria-label="主导航">
       <div className="admin-nav-track">
-        {!close && <div className="admin-nav-highlight" ref={highlight} aria-hidden="true" />}
         {navigation.map(group => <div role="group" aria-label={group.label} key={group.label}>
           <div className="admin-nav-label" aria-hidden="true">{group.label}</div>
           {group.links.map(({ path, title, icon: Icon }) => {
             if (path === '/users' && !isAdmin) return null
             const active = path === selected
             return <Tooltip key={path} placement="right" title={collapsed ? title : null} trigger={['hover', 'focus']}>
-              <Link ref={active ? current : null} className="admin-nav-link" to={path}
+              <Link className="admin-nav-link" to={path}
                 aria-current={active ? 'page' : undefined} aria-label={title} onClick={close}>
                 <Icon aria-hidden="true" /><span className="admin-nav-title">{title}</span>
               </Link>
