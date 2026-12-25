@@ -1,0 +1,13 @@
+.jb-projects .jb-table { scroll-margin-top: 12px; }
+.jb-projects .jb-table .jb-row-name > a {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  white-space: normal; overflow: hidden; overflow-wrap: anywhere;
+}
+.jb-projects .jb-project-pager {
+  justify-content: flex-end; padding: 16px 20px; border-top: 1px solid var(--jb-line);
+}
+@media (max-width: 576px) {
+  .jb-projects .jb-project-pager { justify-content: center; padding: 12px 8px; }
+  /* Ant Design 默认隐藏手机上的每页条数选择器。 */
+  .jb-projects .jb-project-pager .ant-pagination-options { display: inline-block; margin-inline-start: 8px; }
+}

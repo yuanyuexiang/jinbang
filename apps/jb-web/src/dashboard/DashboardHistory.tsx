@@ -3,8 +3,9 @@ import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { projectReturnTo } from '../projectNavigation'
 import type { AnalysisSelection } from './analyticsModel'
 import { isWorkspaceIndex } from './home'
+import { projectPageSizes } from './projectPagination'
 
-type View = { search: string; page: number; analysis?: AnalysisSelection }
+type View = { search: string; page: number; pageSize: number; analysis?: AnalysisSelection }
 type IndexPath = '/dashboard' | '/projects'
 type OverviewOrigin = { key: string; params: string }
 type Snapshot = {
@@ -36,7 +37,8 @@ export function useDashboardView() {
   const restore = (): { key: string; view: View; scroll: number } => {
     const saved = memory.pages.get(key) ?? memory.pages.get(state?.dashboardKey)
     const entry = saved?.path === path ? saved : undefined
-    return { key, view: entry?.view ?? { search: '', page: 1 }, scroll: entry?.scroll ?? 0 }
+    const view = entry?.view ?? { search: '', page: 1, pageSize: projectPageSizes[0] }
+    return { key, view, scroll: entry?.scroll ?? 0 }
   }
   const [entry, setEntry] = useState(restore)
   // 同一列表内换筛选使用 replace，保留刚输入的关键词。后退和前进恢复各自的视图。

@@ -1,9 +1,9 @@
-import { useEffect } from 'react'
+import { useEffect, type DragEvent } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Empty, Input, Progress, Segmented, Select, Skeleton, Spin, Upload, message } from 'antd'
+import { Alert, Button, Empty, Input, Progress, Segmented, Select, Skeleton, Spin, Tabs, Upload, message } from 'antd'
 import { AppstoreOutlined, ArrowLeftOutlined, BarChartOutlined, CloseOutlined, InboxOutlined,
-  OrderedListOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
+  OrderedListOutlined, SearchOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { errorMessage, taskMessageLabel } from '../uiLabels'
@@ -17,11 +17,11 @@ import { overviewGroup } from '../dashboard/analyticsModel'
 import { useDashboardView } from '../dashboard/DashboardHistory'
 import { dashboardResults, lanes, type Metric, type Scope } from '../dashboard/model'
 
-const scopes: { label: string; value: Scope }[] = [
-  { label: '在投项目', value: 'active' }, { label: '已结束', value: 'closed' }, { label: '全部', value: 'all' },
+const scopes: { label: string; key: Scope }[] = [
+  { label: '在投项目', key: 'active' }, { label: '已结束', key: 'closed' }, { label: '全部', key: 'all' },
 ]
 
-function ImportPanel({ expanded }: { expanded: boolean }) {
+function ImportPanel() {
   const nav = useNavigate()
   const qc = useQueryClient()
   const upload = useMutation({
@@ -39,18 +39,33 @@ function ImportPanel({ expanded }: { expanded: boolean }) {
       nav(projectUrl(task.project_id, 'trm'))
     }
   }, [task, nav, qc])
-  if (!expanded && !busy && task?.status !== 'failed') return null
-  return <section className="project-import jb-import">
-    {expanded && <Upload.Dragger accept=".zip" disabled={busy} showUploadList={false}
-      beforeUpload={(file, files) => {
-        if (files.length > 1) { if (file === files[0]) message.warning('一次请上传一个 ZIP 压缩包') }
+  // 单选上传组件会在 beforeUpload 前只取拖入的第一个文件，需先检查整次拖放。
+  const guardDrop = (event: DragEvent<HTMLElement>) => {
+    const { files, items } = event.dataTransfer
+    const count = event.type === 'drop' ? files.length : items.length
+    if (!busy && count <= 1) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.type === 'drop') {
+      message.warning(busy ? '请等待当前文件处理完成' : '一次请上传一个 ZIP 压缩包')
+    }
+  }
+  return <section className="project-import" aria-label="导入采购文件"
+    onDragOverCapture={guardDrop} onDropCapture={guardDrop}>
+    <Upload.Dragger accept=".zip" disabled={busy} showUploadList={false}
+      beforeUpload={file => {
+        if (!file.name.toLowerCase().endsWith('.zip')) message.warning('请选择 ZIP 格式的采购文件压缩包')
         else upload.mutate(file)
-        return false
+        return Upload.LIST_IGNORE
       }}>
-      <p className="ant-upload-drag-icon"><InboxOutlined /></p>
-      <p className="project-import-title">拖入采购文件压缩包，或点击上传</p>
-      <p className="project-import-description">支持整批项目或单个采购包的 ZIP 文件，自动识别采购要求和关键日期</p>
-    </Upload.Dragger>}
+      <div className="project-import-content">
+        <InboxOutlined className="project-import-icon" />
+        <div>
+          <p className="project-import-title">拖入采购文件压缩包，或<span>点击上传</span></p>
+          <p className="project-import-description">支持整批项目或单个采购包的 ZIP 文件，自动识别采购要求和关键日期</p>
+        </div>
+      </div>
+    </Upload.Dragger>
     {upload.isPending && <p role="status">正在上传 {upload.variables.name}…</p>}
     {taskError && <Alert showIcon type="warning" message="暂时无法获取解析进度，正在重试" description={errorMessage(taskError)} />}
     {task && <div role="status"><Progress percent={Math.round(task.progress * 100)}
@@ -66,14 +81,14 @@ export default function ProjectsPage() {
   const uid = useAuth(s => s.user?.id)
   const [params, setParams] = useSearchParams()
   const { state } = useLocation()
-  const { analysis, search, page, overview, update } = useDashboardView()
-  const scope = scopes.find(s => s.value === params.get('scope'))?.value ?? 'active'
+  const { analysis, search, page, pageSize, overview, update } = useDashboardView()
+  const activeScope = scopes.find(s => s.key === params.get('scope')) ?? scopes[0]
+  const scope = activeScope.key
   const metric: Metric = scope === 'closed' ? 'total' : metrics.find(s => s.key === params.get('filter'))?.key ?? 'total'
   const board = params.get('view') === 'board'
   const mine = params.get('owner') === 'me'
-  const showUpload = params.get('new') === '1'
   const set = (fields: Record<string, string>) => {
-    if (!fields.view && !('new' in fields)) update({ page: 1 })
+    if (!('view' in fields)) update({ page: 1 })
     const next = new URLSearchParams(params)
     for (const [key, value] of Object.entries(fields)) value ? next.set(key, value) : next.delete(key)
     setParams(next, { replace: true, state })
@@ -83,27 +98,18 @@ export default function ProjectsPage() {
   const result = dashboardResults(rows, { scope, metric, search, owner: mine ? uid : undefined })
   const group = overviewGroup(result.visible, params.get('group'), lanes, now)
   const visible = group?.rows ?? result.visible
-  const activeTitle = scopes.find(s => s.value === scope)?.label
   const metricLabel = metric === 'total' ? '' : metrics.find(s => s.key === metric)?.title
-  const range = [activeTitle, mine && '我负责的', metricLabel, group?.label, search.trim() && `“${search.trim()}”`].filter(Boolean).join(' · ')
+  const range = [activeScope.label, mine && '我负责的', metricLabel, group?.label, search.trim() && `“${search.trim()}”`].filter(Boolean).join(' · ')
   const clear = () => {
     update({ search: '' })
     set({ scope: 'all', filter: '', owner: '', group: '' })
   }
   return <div className="jb-home jb-project-index">
-    <header className="jb-home-title">
-      <h1>投标项目</h1>
-      {!first && <div className="jb-filters">
-        <Segmented options={scopes} value={scope} onChange={v => set({ scope: v, filter: '', group: '' })} />
-        <Button size="small" aria-pressed={mine} type={mine ? 'primary' : 'text'}
-          onClick={() => set({ owner: mine ? '' : 'me', group: '' })}>我负责的</Button>
-      </div>}
-      {!first && <div className="jb-home-tools">
-        <Button icon={<BarChartOutlined />} onClick={() => update({ analysis: { period: 7 } })}>项目分析</Button>
-        <Button type="primary" icon={<PlusOutlined />} aria-expanded={showUpload}
-          onClick={() => set({ new: showUpload ? '' : '1' })}>{showUpload ? '收起上传' : '新建项目'}</Button>
-      </div>}
-    </header>
+    <ImportPanel />
+    {!first && <Tabs className="jb-project-scopes" activeKey={scope} items={scopes}
+      onChange={scope => set({ scope, filter: '', group: '' })}
+      tabBarExtraContent={<Button aria-pressed={mine} type={mine ? 'primary' : 'default'}
+        onClick={() => set({ owner: mine ? '' : 'me', group: '' })}>我负责的</Button>} />}
     {(overview || group) && <div className="jb-project-origin">
       {overview && <Link to={{ pathname: '/dashboard', search: overview.params }}
         state={{ dashboardKey: overview.key }}><ArrowLeftOutlined /> 返回投标总览</Link>}
@@ -111,7 +117,6 @@ export default function ProjectsPage() {
         {group.label} <CloseOutlined />
       </button>}
     </div>}
-    <ImportPanel expanded={showUpload || first} />
     {error && <Alert type="error" showIcon message="项目列表更新失败" description={errorMessage(error)}
       action={<Button onClick={retry}>重新加载</Button>} />}
     {partial && scope !== 'closed' && <Alert type="warning" showIcon message="部分采购包状态暂时无法核实，风险和待办统计可能不完整。"
@@ -121,19 +126,23 @@ export default function ProjectsPage() {
         <header>
           <h2>{board ? '项目看板' : '项目列表'}<span aria-live="polite">{visible.length}</span></h2>
           {checking && <Spin size="small" />}
+          <Button icon={<BarChartOutlined />} onClick={() => update({ analysis: { period: 7 } })}>项目分析</Button>
+        </header>
+        <div className="jb-project-toolbar">
           <Input aria-label="搜索投标项目" prefix={<SearchOutlined />} placeholder="筛选项目、批次、包号或负责人"
             allowClear value={search} onChange={e => update({ search: e.target.value, page: 1 })} />
           {scope !== 'closed' && <Select className="jb-metric-filter" aria-label="按指标筛选项目"
             value={metric} onChange={value => set({ filter: value === 'total' ? '' : value })}
             options={metrics.map(s => ({ label: s.key === 'total' ? '全部指标' : s.title, value: s.key }))} />}
-          <Segmented size="small" value={board ? 'board' : 'list'} onChange={v => set({ view: v })}
+          <Segmented value={board ? 'board' : 'list'} onChange={v => set({ view: v })}
             options={[{ value: 'list', icon: <OrderedListOutlined />, label: '列表' },
               { value: 'board', icon: <AppstoreOutlined />, label: '看板' }]} />
-        </header>
+        </div>
         {!visible.length ? <Empty description={checking ? '正在核对各包状态' : '没有符合条件的项目'}>
           {!checking && <Button onClick={clear}>查看全部项目</Button>}
         </Empty> : board ? <Board rows={visible} allRows={rows} />
-          : <ProjectList rows={visible} page={page} onPage={page => update({ page })} />}
+          : <ProjectList rows={visible} page={page} pageSize={pageSize}
+              onPage={(page, pageSize) => update({ page, pageSize })} />}
       </section>
     )}
     {analysis && <Analytics rows={visible} range={range} selection={analysis} loading={loading || checking}

@@ -85,10 +85,6 @@ body:has(.admin-shell) { margin: 0; }
 .admin-content > .ant-space > .ant-space-item > .ant-tabs { padding: 12px 20px 20px; background: #fff; border: 1px solid #e9edf4; border-radius: 12px; }
 .admin-content .ant-tabs-content-holder { min-width: 0; }
 .admin-content pre { background: #f7f9fc; border: 1px solid #edf0f5; border-radius: 8px; padding: 16px; overflow-x: auto; line-height: 1.8; }
-.project-import .ant-upload-wrapper .ant-upload-drag { border-color: #cfdbef; background: #f8faff; border-radius: 10px; }
-.project-import .ant-upload-wrapper .ant-upload-drag .ant-upload { padding: 20px 16px; }
-.project-import-title { color: #344e76; font-size: 14px; font-weight: 500; margin: 4px 0 6px; }
-.project-import-description { color: #8a99ae; font-size: 12px; margin: 0; }
 @media (max-width: 1000px) { .admin-shell .admin-content { padding: 22px 20px 32px; } .admin-workspace-label { display: none; } }
 @media (max-width: 700px) {
   .admin-shell .admin-content { padding: 20px 12px; }
@@ -146,10 +142,6 @@ body:has(.admin-shell) { margin: 0; }
 .admin-content .ant-card-head-title { font-weight: 600; color: #304764; }
 .admin-content .ant-table-tbody > tr > td { border-bottom-color: #edf1f7; }
 .admin-content .ant-table-tbody > tr:hover > td { background: #f8faff; }
-.project-import .ant-upload-wrapper .ant-upload-drag .ant-upload { padding: 18px 24px; }
-.project-import .ant-upload-drag-container { display: grid; grid-template-columns: 56px 1fr; column-gap: 18px; text-align: left; max-width: 630px; margin: 0 auto; }
-.project-import .ant-upload-drag-container .ant-upload-drag-icon { grid-row: span 2; margin: 0 !important; display: grid; place-items: center; width: 56px; height: 56px; background: #eaf1ff; border-radius: 14px; }
-.project-import .ant-upload-wrapper .ant-upload-drag p.ant-upload-drag-icon .anticon { font-size: 30px; }
 .project-detail-overview .ant-card-head { display: flex; flex-direction: column; align-items: stretch; padding-top: 16px; padding-bottom: 16px; }
 .project-detail-overview .ant-card-head-wrapper { display: flex; flex-wrap: wrap; gap: 16px; }
 .project-detail-overview .ant-card-head-title { flex-basis: 100%; }
@@ -171,9 +163,6 @@ body:has(.admin-shell) { margin: 0; }
   .workbench-inputs { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .project-stage-panel { padding: 16px; }
   .project-stage-panel .section-caption { flex-wrap: wrap; gap: 5px; }
-  .project-import .ant-upload-drag-container { grid-template-columns: 40px 1fr; gap: 10px; }
-  .project-import .ant-upload-drag-container .ant-upload-drag-icon { width: 40px; height: 40px; }
-  .project-import-description { line-height: 1.7; }
 }
 .qualification-inputs { display: grid; grid-template-columns: minmax(200px, 1.4fr) minmax(220px, 1fr); gap: 24px; max-width: 820px; align-items: end; }
 .qualification-inputs label { display: block; font-size: 12px; color: #6f8098; margin-bottom: 10px; }

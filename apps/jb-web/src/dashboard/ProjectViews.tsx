@@ -7,7 +7,9 @@ import { projectStageLabel } from '../uiLabels'
 import { lanes, moveCard, rowStatus, type DashboardRow } from './model'
 import { Assignee, PackageList, ProjectActions } from './ProjectActions'
 import { mergeLaneOrder, previewOffsets } from './boardOrder'
+import { projectPage, projectPageSizes } from './projectPagination'
 import './Board.css'
+import './ProjectList.css'
 
 export function Deadline({ row }: {row: DashboardRow}) {
   return <div className="jb-deadline">
@@ -44,22 +46,33 @@ function Status({ row }: {row: DashboardRow}) {
   </div>
 }
 
-export function ProjectList({ rows, page, onPage }: {
-  rows: DashboardRow[]; page: number; onPage: (page: number) => void
+export function ProjectList({ rows, page, pageSize, onPage }: {
+  rows: DashboardRow[]; page: number; pageSize: number
+  onPage: (page: number, pageSize: number) => void
 }) {
-  const size = 15
-  const current = Math.min(page, Math.ceil(rows.length / size))
+  const table = useRef<HTMLTableElement>(null)
+  const { current, items } = projectPage(rows, page, pageSize)
+  const changePage = (next: number, nextSize: number) => {
+    if (current === next && pageSize === nextSize) return
+    onPage(nextSize === pageSize ? next : 1, nextSize)
+    // 只在手动翻页时回到表头，保留从项目详情返回时的滚动位置。
+    requestAnimationFrame(() => {
+      const list = table.current
+      if (list && list.getBoundingClientRect().top < 0) list.scrollIntoView({ block: 'start' })
+    })
+  }
   return <>
-    <table className="jb-table">
+    <table ref={table} className="jb-table">
       <thead><tr><th>投标项目 / 采购包</th><th>投标截止</th><th>当前状态</th><th>负责人</th><th>下一步</th></tr></thead>
-      <tbody>{rows.slice((current - 1) * size, current * size).map(row =>
+      <tbody>{items.map(row =>
         <tr key={row.project.id}>
           <td><Name row={row} /></td><td><Deadline row={row} /></td><td><Status row={row} /></td>
           <td><Assignee project={row.project} /></td><td><ProjectActions row={row} /></td>
         </tr>)}</tbody>
     </table>
-    <Pagination size="small" hideOnSinglePage showSizeChanger={false} current={current}
-      pageSize={size} total={rows.length} onChange={onPage} />
+    <Pagination className="jb-project-pager" aria-label="投标项目分页" responsive showLessItems
+      current={current} pageSize={pageSize} total={rows.length} showTotal={total => `共 ${total} 项`}
+      showSizeChanger pageSizeOptions={projectPageSizes} onChange={changePage} />
   </>
 }
 

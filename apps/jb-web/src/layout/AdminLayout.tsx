@@ -119,6 +119,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     : pathname.endsWith('/qualify') ? { title: '检查投标资格', description: '对照招标要求，逐项核查企业资格与证明材料。' }
     : pathname.endsWith('/trm') ? { title: '核对采购信息', description: '对照采购原件，核对项目、包号、关键条款和人员、业绩要求。' }
     : pathname.startsWith('/projects/') ? { title: '项目概览', description: '掌握项目进度、关键日期和生成的文件。' }
+    : pathname === '/projects' ? { title: section, description: '管理采购文件、跟踪投标进度，完成投标文件编制与导出。' }
     : pathname.startsWith('/kb/') ? { title: '企业档案', description: '填写和更新企业信息，并上传投标所需的证明材料。' }
     : selected === '/kb' ? { title: section, description: '集中管理企业信息、证照、人员、业绩与产品资料。' }
     : selected === '/settings' ? { title: section, description: '管理评分标准、文件检查规则和 AI 服务。' }
@@ -162,7 +163,12 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
               )}
             </Header>
             <Content className="admin-content">
-              {selected !== '/dashboard' && selected !== '/projects' && <div className="admin-page-heading"><div><h1>{page.title}</h1><p>{page.description}</p></div><span className="admin-workspace-label">{COMPANY_NAME}</span></div>}
+              {selected !== '/dashboard' && !pathname.startsWith('/projects/') && (
+                <div className="admin-page-heading">
+                  <div><h1>{page.title}</h1><p>{page.description}</p></div>
+                  <span className="admin-workspace-label">{COMPANY_NAME}</span>
+                </div>
+              )}
               {isAdmin && devSecret && <Alert type="warning" showIcon style={{ marginBottom: 16 }} message="系统正在使用默认安全密钥，存在账号冒用风险。请联系系统维护人员设置专用安全密钥（JB_SECRET_KEY）。" />}
               {user?.must_change_password ? <Alert type="info" message="请先完成初始密码修改，再使用系统。" /> : children}
             </Content>
