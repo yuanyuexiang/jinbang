@@ -2,7 +2,7 @@ import { errorMessage } from '../uiLabels'
 import { type ReactNode, useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Alert, Breadcrumb, Button, Drawer, Dropdown, Form, Grid, Input, Layout, Modal, Tag, Tooltip, message } from 'antd'
-import { CloseOutlined, DatabaseOutlined, DownOutlined, MenuFoldOutlined, MenuUnfoldOutlined, FileSearchOutlined, SettingOutlined, TeamOutlined } from '@ant-design/icons'
+import { CheckOutlined, CloseOutlined, DashboardOutlined, DatabaseOutlined, DownOutlined, MenuFoldOutlined, MenuUnfoldOutlined, FileSearchOutlined, SettingOutlined, TeamOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import './AdminLayout.css'
@@ -12,12 +12,17 @@ import UserAvatar from '../components/UserAvatar'
 import ProfileModal from '../components/ProfileModal'
 import { DashboardProvider, DashboardTools } from '../dashboard/DashboardTools'
 import { DashboardHistory } from '../dashboard/DashboardHistory'
+import { preferredHome, saveHome, type HomePage } from '../dashboard/home'
 
 const { Sider, Header, Content } = Layout
 
+const homePages = [
+  { path: '/dashboard', title: '投标总览', icon: DashboardOutlined },
+  { path: '/projects', title: '投标项目', icon: FileSearchOutlined },
+] as const
 const navigation = [
   { label: '工作空间', links: [
-    { path: '/', title: '投标项目', icon: FileSearchOutlined },
+    ...homePages,
     { path: '/kb', title: '企业资料', icon: DatabaseOutlined },
   ] },
   { label: '系统管理', links: [
@@ -85,9 +90,10 @@ function PasswordModal({ open, onClose, forced }: { open: boolean; onClose: () =
   )
 }
 
-/** 管理后台外壳：侧边栏菜单（投标项目 / 企业资料 / 系统设置 / 用户与权限·仅管理员），顶栏用户菜单。 */
+/** 登录后各页共用的主导航与账号菜单。 */
 export default function AdminLayout({ children }: { children: ReactNode }) {
-  const { pathname, search } = useLocation()
+  const { pathname: rawPath, search } = useLocation()
+  const pathname = rawPath.toLowerCase().replace(/\/+$/, '') || '/'
   const nav = useNavigate()
   const { user, devSecret, logout } = useAuth()
   const screens = Grid.useBreakpoint()
@@ -109,6 +115,15 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
   }
   const [pwOpen, setPwOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
+  const [home, setHome] = useState(() => preferredHome(user?.id ?? ''))
+  const chooseHome = (path: HomePage, title: string) => {
+    if (!user || !saveHome(user.id, path)) {
+      message.warning('浏览器未能保存首页偏好，请检查本地存储设置')
+      return
+    }
+    setHome(path)
+    message.success(`本机默认首页已设为「${title}」`)
+  }
   const { path: selected, title: section } = sections.find(({ path }) =>
     pathname === path || pathname.startsWith(`${path}/`)) ?? sections[0]
   const isAdmin = user?.role === 'admin'
@@ -143,9 +158,17 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
               <div className="admin-header-spacer" />
               {user && !user.must_change_password && <DashboardTools />}
               {user && (
-                <Dropdown trigger={['click']} autoFocus menu={{ items: [
+                <Dropdown trigger={['click']} autoFocus
+                  onOpenChange={open => { if (open) setHome(preferredHome(user.id)) }}
+                  menu={{ selectable: true, selectedKeys: [home], items: [
                   { key: 'profile', label: '个人资料', disabled: user.must_change_password, onClick: () => setProfileOpen(true) },
                   { key: 'pw', label: '修改密码', onClick: () => setPwOpen(true) },
+                  { type: 'divider' },
+                  { type: 'group', label: '默认首页（本机）', children: homePages.map(({ path, title }) => ({
+                    key: path, label: title, role: 'menuitemradio', 'aria-checked': home === path,
+                    extra: home === path ? <CheckOutlined aria-hidden="true" /> : undefined,
+                    disabled: user.must_change_password, onClick: () => chooseHome(path, title),
+                  })) },
                   { type: 'divider' },
                   { key: 'logout', label: '退出登录', onClick: () => { logout(); nav('/login') } },
                 ] }}>
@@ -161,7 +184,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
               )}
             </Header>
             <Content className="admin-content">
-              {pathname !== '/' && !pathname.startsWith('/projects/') && <div className="admin-page-heading"><div><h1>{page.title}</h1><p>{page.description}</p></div><span className="admin-workspace-label">{COMPANY_NAME}</span></div>}
+              {selected !== '/dashboard' && selected !== '/projects' && <div className="admin-page-heading"><div><h1>{page.title}</h1><p>{page.description}</p></div><span className="admin-workspace-label">{COMPANY_NAME}</span></div>}
               {isAdmin && devSecret && <Alert type="warning" showIcon style={{ marginBottom: 16 }} message="系统正在使用默认安全密钥，存在账号冒用风险。请联系系统维护人员设置专用安全密钥（JB_SECRET_KEY）。" />}
               {user?.must_change_password ? <Alert type="info" message="请先完成初始密码修改，再使用系统。" /> : children}
             </Content>

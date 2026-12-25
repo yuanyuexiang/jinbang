@@ -223,7 +223,7 @@ export default function TrmConfirmPage() {
       {data.draft && <Alert message="正在编辑暂存草稿，生成仍使用已确认版本" type="info" showIcon />}
       {pkg?.quote_spec && <QuoteSpecReview pkg={pkg} index={pkgIndex} onChange={next => setPkg(pkgIndex, next)} />}
       {missing.length > 0 && <Alert type="error" showIcon message={'还需补录 · '+missing.map(r=>r[0]).join('、')} action={<Button onClick={()=>setTab(!trm.batch_name.trim()||!trm.batch_no.trim()?'kt':'pk')}>定位字段</Button>}/>}
-      {pending.map(i=><Alert key={i.message} showIcon type="error" message={i.message} description={i.action+'。上传将新建项目，保留原记录。'} action={<Button onClick={()=>nav('/')}>补交完整包</Button>}/>)}
+      {pending.map(i=><Alert key={i.message} showIcon type="error" message={i.message} description={i.action+'。上传将新建项目，保留原记录。'} action={<Button onClick={()=>nav('/projects?new=1')}>补交完整包</Button>}/>)}
       <div><Tabs activeKey={tab} onChange={setTab} items={[
         { key: 'kt', label: '关键投标要求', children: <>
           <Form layout="vertical" component="div">

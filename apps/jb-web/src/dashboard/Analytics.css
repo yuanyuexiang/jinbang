@@ -19,7 +19,8 @@
 .jb-analysis p { color: var(--jb-muted); font-size: 12px; margin: 4px 0 0; }
 .jb-analysis-split { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .jb-analysis :focus-visible { outline: 2px solid #2165e8; outline-offset: -1px; }
-.jb-analysis button:not(.ant-btn) {
+.jb-analysis button:not(.ant-btn),
+.jb-chart-card :is(.jb-stages-legend, .jb-owners) button:not(.ant-btn) {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -34,14 +35,18 @@
   font-size: 13px;
 }
 .jb-analysis button:not(.ant-btn):disabled { cursor: default; color: #758298; }
-.jb-analysis button:not(.ant-btn):enabled:is(:hover, [aria-pressed="true"]) { background: #ebf2ff; color: #1958c9; }
-.jb-analysis button b { margin-left: auto; font-weight: 600; }
+.jb-analysis button:not(.ant-btn):enabled:is(:hover, [aria-pressed="true"]),
+.jb-chart-card :is(.jb-stages-legend, .jb-owners) button:not(.ant-btn):hover { background: #ebf2ff; color: #1958c9; }
+:is(.jb-owners, .jb-stages-legend) button b { margin-left: auto; font-weight: 600; }
 .jb-trend { height: 116px; position: relative; margin: 24px 20px 30px 44px; color: #63748c; font-size: 11px; }
 .jb-trend svg { display: block; position: absolute; width: 100%; height: 100%; }
 .jb-trend-grid { position: absolute; left: 0; right: 0; border-top: 1px dashed #dbe4f0; }
 .jb-trend-grid span { position: absolute; right: calc(100% + 17px); transform: translateY(-50%); }
 .jb-trend-date { position: absolute; transform: translateX(-50%); height: 100%; }
-.jb-trend-date button:not(.ant-btn) { position: absolute; inset: -9px 0; padding: 9px 0; background-clip: content-box; }
+.jb-trend .jb-trend-date button:not(.ant-btn) {
+  display: flex; position: absolute; inset: -9px 0; width: 100%; padding: 9px 0;
+  border-radius: 6px; background-clip: content-box;
+}
 .jb-trend-date button:not(.ant-btn):enabled:is(:hover, [aria-pressed="true"]) { background: #2165e810; }
 .jb-trend-date button i {
   position: relative;
@@ -65,8 +70,8 @@
 .jb-stages { display: grid; grid-template-columns: 42% 1fr; align-items: center; gap: 8px; margin-top: 10px; }
 .jb-stages-ring { position: relative; }
 .jb-stages-ring svg { display: block; width: 100%; transform: rotate(-90deg); }
-.jb-stages-ring circle { cursor: pointer; }
-.jb-stages-ring circle:hover { stroke-width: 19; }
+.jb-stages-ring circle[pathLength] { cursor: pointer; }
+.jb-stages-ring circle[pathLength]:hover { stroke-width: 19; }
 .jb-stages-ring span {
   display: grid;
   position: absolute;
@@ -84,7 +89,7 @@
 .jb-owners button b { min-width: 24px; text-align: right; }
 .jb-owners i { display: block; height: 8px; flex: 1; background: #edf2fa; border-radius: 5px; }
 .jb-owners i i { background: #426ea8; }
-.jb-owners button:last-child { position: sticky; bottom: 0; background: white; }
+:is(.jb-analysis, .jb-chart-card) .jb-owners button:last-child { position: sticky; bottom: 0; background: white; }
 .jb-owners button:last-child i i { background: #91a3bf; }
 .jb-analysis-row {
   display: flex;
@@ -117,10 +122,73 @@
 .jb-analysis .jb-stages button:not(.ant-btn), .jb-analysis .jb-owners button:not(.ant-btn) { min-height: 30px; }
 .jb-owners button[aria-pressed="true"] i i { background: #153960; }
 .jb-owners button[aria-pressed="true"] span { font-weight: 600; }
+
+.jb-overview-charts {
+  display: grid;
+  grid-template-columns: minmax(0, 54fr) minmax(0, 46fr);
+  gap: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.jb-chart-card { display: flex; flex-direction: column; min-width: 0; padding: 18px; }
+.jb-chart-card header { min-height: 28px; justify-content: space-between; }
+.jb-home .jb-chart-card h2 { display: flex; align-items: center; gap: 6px; font-size: 16px; }
+.jb-chart-card small { color: var(--jb-muted); font-size: 12px; }
+.jb-chart-card :focus-visible { outline-offset: -2px; }
+.jb-chart-card .jb-stages { flex: 1; gap: clamp(12px, 2vw, 32px); }
+.jb-chart-card .jb-stages-ring { width: 100%; max-width: 184px; margin: auto; }
+.jb-chart-card .jb-stages-ring button.jb-stages-total {
+  position: absolute;
+  inset: 20%;
+  width: 60%;
+  height: 60%;
+  display: grid;
+  place-content: center;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--jb-muted);
+  line-height: 1.3;
+  border-radius: 50%;
+}
+.jb-stages-total b { font-size: 24px; font-weight: 650; color: var(--jb-ink); }
+.jb-stages-total:hover b { color: var(--jb-link); }
+.jb-chart-card .jb-stages-legend button { min-height: 34px; }
+.jb-chart-card .jb-owners { max-height: 180px; scrollbar-width: thin; }
+.jb-chart-card .jb-owners button { min-height: 36px; }
+.jb-chart-card .jb-owners button span { max-width: 9em; }
+.jb-chart-card .jb-owners button:last-child { color: var(--jb-muted); }
+.jb-chart-card .jb-owners button:hover i i { background: var(--jb-link); }
+.jb-chart-card .jb-trend { flex: 1; min-height: 116px; }
+.jb-trend-picker { display: none; }
+.jb-chart-card h2 button.jb-trend-total {
+  display: inline-flex; gap: 4px; align-items: center; min-height: 30px; padding: 0 6px;
+  border-radius: 6px; color: var(--jb-link); font-size: 18px;
+}
+.jb-chart-card h2 button.jb-trend-total:hover { background: #ebf2ff; }
+.jb-trend-total .anticon { font-size: 11px; }
+.jb-chart-card .ant-segmented { font-size: 13px; }
+@media (max-width: 960px) {
+  .jb-overview-charts { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .jb-overview-charts { gap: 12px; }
+  .jb-chart-card { padding: 14px; }
+  .jb-chart-card .jb-stages-legend button,
+  .jb-chart-card .jb-owners button { min-height: 40px; }
+  .jb-chart-card .jb-owners { max-height: 200px; }
+  .jb-chart-card .ant-segmented-item-label { padding-inline: 7px; }
+}
+/* 窄屏上 30 个数据点间距很小，允许直接选择日期。 */
+@media (max-width: 700px), (pointer: coarse) {
+  .jb-trend-picker {
+    display: block; width: 100%; margin-top: 8px; height: 40px; padding-inline: 8px;
+    color: var(--jb-link); background: #f5f8fc; border: 1px solid var(--jb-line); border-radius: 7px;
+  }
+  .jb-chart-card:has(.jb-trend-picker) .jb-trend-date button i { width: 5px; height: 5px; border-width: 1px; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .jb-stages-ring circle { transition: stroke-width .16s, stroke-dasharray .24s, stroke-dashoffset .24s; }
   .jb-owners i i { transform-origin: left; animation: jb-grow .32s ease-out; transition: width .3s, background .2s; }
-  .jb-analysis button, .jb-analysis-row { transition: background-color .18s; }
+  .jb-analysis button, .jb-chart-card button, .jb-analysis-row { transition: background-color .18s; }
   .jb-trend-date button i { transition: top .22s, box-shadow .16s; }
   @keyframes jb-grow { from { transform: scaleX(0) } }
 }

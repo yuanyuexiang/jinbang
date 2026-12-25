@@ -43,7 +43,7 @@ export function useDashboard(enabled = true) {
   })
   const rows = list.map(p => dashboardRow(p, snapshots.data?.get(p.id), now))
   return {
-    rows, loading: projects.isLoading, error: projects.error,
+    rows, now, loading: projects.isLoading, error: projects.error,
     checking: !!keys.length && snapshots.isPending,
     partial: rows.some(r => r.unavailable),
     retry: () => { void projects.refetch(); if (keys.length) void snapshots.refetch() },

@@ -137,7 +137,7 @@ body:has(.admin-shell) { margin: 0; }
 .help-feedback h3 { margin-top: 20px; }
 .help-feedback ul { padding-left: 20px; }
 .help-feedback .help-note { margin-top: 20px; font-size: 12px; }
-@media (max-height: 580px) { .admin-sidebar-signature { display: none; } .admin-sidebar-footer { padding-top: 10px; padding-bottom: 10px; } }
+@media (max-height: 620px) { .admin-sidebar-signature { display: none; } .admin-sidebar-footer { padding-top: 10px; padding-bottom: 10px; } }
 
 /* Content hierarchy: quiet surfaces, separated filters, and focused primary actions. */
 .admin-page-heading { padding-bottom: 20px; border-bottom: 1px solid #e3e9f2; margin-bottom: 24px; }

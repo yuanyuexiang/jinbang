@@ -1,15 +1,17 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { Alert, Button, Drawer, Empty, Segmented, Skeleton, Tooltip } from 'antd'
 import { RightOutlined } from '@ant-design/icons'
 import { Link } from 'react-router-dom'
 import { lanes, type DashboardRow } from './model'
-import { analysisDetail, dailyProjects, workload, type AnalysisSelection, type Group } from './analyticsModel'
+import { analysisDetail, dailyProjects, workload, type AnalysisSelection, type Group, type Period } from './analyticsModel'
 import './Analytics.css'
 
 const colors = ['#c89644', '#4071b4', '#213d63', '#218170', '#87acd6', '#a4afbd']
-type ChartProps = { groups: Group[]; active?: string; select: (group: Group) => void }
+const periods: { label: string; value: Period }[] = [{ label: '近 7 天', value: 7 }, { label: '近 30 天', value: 30 }]
+type ChartProps = { groups: Group[]; active?: string; select: (group: Group) => void; overview?: boolean }
 
-function Trend({ groups, active, select }: ChartProps) {
+function Trend({ groups, active, select, overview }: ChartProps) {
+  const fillId = useId()
   const peak = Math.max(2, Math.ceil(Math.max(...groups.map(g => g.rows.length)) / 2) * 2)
   const points = groups.map((g, i) => ({
     x: i * 100 / (groups.length - 1), y: 100 - g.rows.length * 100 / peak,
@@ -19,11 +21,11 @@ function Trend({ groups, active, select }: ChartProps) {
     {[peak, peak / 2, 0].map((tick, i) =>
       <span className="jb-trend-grid" key={tick} style={{ top: i * 50 + '%' }}><span>{tick}</span></span>)}
     <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-      <defs><linearGradient id="jb-trend-fill" x2="0" y2="1">
+      <defs><linearGradient id={fillId} x2="0" y2="1">
         <stop stopColor="#2165e8" stopOpacity=".18" />
         <stop offset="1" stopColor="#2165e8" stopOpacity=".02" />
       </linearGradient></defs>
-      <polygon points={`0,100 ${line} 100,100`} fill="url(#jb-trend-fill)" />
+      <polygon points={`0,100 ${line} 100,100`} fill={`url(#${fillId})`} />
       <polyline fill="none" points={line} stroke="#2165e8" strokeWidth="2.5"
         vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
     </svg>
@@ -36,7 +38,8 @@ function Trend({ groups, active, select }: ChartProps) {
         left: points[i].x + '%', width: `min(44px, ${100 / (groups.length - 1)}%)`,
       }}>
         <Tooltip title={label} trigger={['hover', 'focus']}>
-          <button type="button" aria-label={label} aria-pressed={active === g.key} onClick={() => select(g)}>
+          <button type="button" aria-label={label} aria-pressed={overview ? undefined : active === g.key}
+            onClick={() => select(g)}>
             <i style={{ top: points[i].y + '%' }} />
           </button>
         </Tooltip>
@@ -46,13 +49,14 @@ function Trend({ groups, active, select }: ChartProps) {
   </div>
 }
 
-function Stages({ groups, active, select }: ChartProps) {
+function Stages({ groups, active, select, overview }: ChartProps) {
   const total = groups.reduce((sum, g) => sum + g.rows.length, 0)
   let offset = 0
   return <div className="jb-stages">
     <div className="jb-stages-ring">
       <svg viewBox="0 0 120 120" aria-hidden="true">
-        {groups.map((g, i) => {
+        {!total && <circle cx="60" cy="60" r="48" fill="none" stroke="#edf2fa" strokeWidth="15" />}
+        {!!total && groups.map((g, i) => {
           const length = g.rows.length / total * 100
           const start = offset
           offset += length
@@ -62,25 +66,84 @@ function Stages({ groups, active, select }: ChartProps) {
             onClick={() => select(g)}><title>{g.label} · {g.rows.length} 个</title></circle>
         })}
       </svg>
-      <span><b>{total}</b>项目总数</span>
+      {overview ? <button className="jb-stages-total" type="button"
+        onClick={() => select({ key: 'total', label: '在投项目', rows: groups.flatMap(g => g.rows) })}>
+        <b>{total}</b>在投项目
+      </button> : <span><b>{total}</b>项目总数</span>}
     </div>
-    <div>{groups.map((g, i) => <button type="button" key={g.key} aria-pressed={active === g.key}
-      disabled={!g.rows.length} onClick={() => select(g)}>
+    <div className="jb-stages-legend">{groups.map((g, i) => <button type="button" key={g.key}
+      aria-pressed={overview ? undefined : active === g.key} disabled={!overview && !g.rows.length} onClick={() => select(g)}>
       <i style={{ background: colors[i] }} />{g.label}<b>{g.rows.length}</b>
     </button>)}</div>
   </div>
 }
 
-function Owners({ groups, active, select }: ChartProps) {
+function Owners({ groups, active, select, overview }: ChartProps) {
   const max = Math.max(...groups.map(g => g.rows.length))
-  if (!max) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无待办项目" />
+  if (!max && !overview) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无待办项目" />
   return <div className="jb-owners">
-    {groups.map(g => <button type="button" key={g.key} aria-pressed={active === g.key}
-      disabled={!g.rows.length} onClick={() => select(g)}>
+    {groups.map(g => <button type="button" key={g.key} aria-pressed={overview ? undefined : active === g.key}
+      disabled={!overview && !g.rows.length} onClick={() => select(g)}>
       <span title={g.label}>{g.label}</span>
-      <i><i style={{ width: g.rows.length / max * 100 + '%' }} /></i>
+      <i><i style={{ width: max ? g.rows.length / max * 100 + '%' : '0%' }} /></i>
       <b>{g.rows.length}</b>
     </button>)}
+    {!max && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无待办项目" />}
+  </div>
+}
+
+function chartGroups(rows: DashboardRow[], period: Period, now?: number) {
+  return {
+    days: dailyProjects(rows, period, now),
+    stages: lanes.map(lane => ({ key: lane, label: lane, rows: rows.filter(r => r.lane === lane) })),
+    owners: workload(rows),
+  }
+}
+
+interface OverviewProps {
+  rows: DashboardRow[]
+  period: Period
+  now?: number
+  onPeriod: (period: Period) => void
+  onSelect: (group: Group) => void
+  deadlines: ReactNode
+}
+
+export function OverviewCharts({ rows, period, now, onPeriod, onSelect, deadlines }: OverviewProps) {
+  const { days, stages, owners } = chartGroups(rows, period, now)
+  const recent = days.flatMap(group => group.rows)
+  const recentLabel = `近 ${period} 天新增`
+  return <div className="jb-overview-charts">
+    {deadlines}
+    <section className="jb-panel jb-chart-card" aria-label="阶段分布">
+      <header><h2>阶段分布</h2><small>每个项目计一次</small></header>
+      <Stages groups={stages.filter(g => g.key !== '已结束')} select={onSelect} overview />
+    </section>
+    <section className="jb-panel jb-chart-card" aria-label="新增项目">
+      <header>
+        <h2>新增项目
+          <button type="button" className="jb-trend-total" aria-label={`${recentLabel} ${recent.length} 个项目`}
+            onClick={() => onSelect({ key: `recent-${period}`, label: recentLabel, rows: recent })}>
+            {recent.length}<RightOutlined />
+          </button>
+        </h2>
+        <Segmented<Period> options={periods} value={period} onChange={onPeriod} />
+      </header>
+      <Trend groups={days} select={onSelect} overview />
+      {period === 30 && <select className="jb-trend-picker" aria-label="按新增日期查看项目" value=""
+        onChange={event => {
+          const group = days.find(day => day.key === event.target.value)
+          if (group) onSelect(group)
+        }}>
+        <option disabled value="">按新增日期查看项目</option>
+        {days.slice().reverse().map(day =>
+          <option value={day.key} key={day.key}>{day.label} · 新增 {day.rows.length} 个项目</option>)}
+      </select>}
+    </section>
+    <section className="jb-panel jb-chart-card" aria-label="成员负载">
+      <header><h2>成员负载</h2><small>仅统计未递交项目</small></header>
+      <Owners groups={owners} select={onSelect} overview />
+    </section>
   </div>
 }
 
@@ -97,9 +160,7 @@ interface Props {
 export default function Analytics({ rows, range, selection, loading, incomplete, onChange, onClose }: Props) {
   const { period, filter } = selection
   const heading = useRef<HTMLHeadingElement>(null)
-  const days = dailyProjects(rows, period)
-  const stages = lanes.map(lane => ({ key: lane, label: lane, rows: rows.filter(r => r.lane === lane) }))
-  const owners = workload(rows)
+  const { days, stages, owners } = chartGroups(rows, period)
   const detail = analysisDetail(rows, [...days, ...stages, ...owners], filter)
   const chart = { active: filter?.key, select: ({ key, label }: Group) => onChange({ period, filter: { key, label } }) }
   useEffect(() => {
@@ -118,8 +179,7 @@ export default function Analytics({ rows, range, selection, loading, incomplete,
         <section>
           <header>
             <h3>新增项目 <b>{days.reduce((sum, g) => sum + g.rows.length, 0)}</b></h3>
-            <Segmented options={[{ label: '近 7 天', value: 7 }, { label: '近 30 天', value: 30 }]}
-              value={period} onChange={value => onChange({ period: value as AnalysisSelection['period'] })} />
+            <Segmented<Period> options={periods} value={period} onChange={period => onChange({ period })} />
           </header>
           <p>按北京时间统计，选择数据点查看当天新增项目。</p>
           <Trend groups={days} {...chart} />

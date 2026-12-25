@@ -8,6 +8,7 @@ import { packageAction, projectReady, taskActive } from '../projectNavigation'
 import { OUTCOME_COLOR } from '../deadline'
 import BidSchedule, { DeadlineBadge } from '../components/BidSchedule'
 import { useProjectWorkspace } from '../components/ProjectWorkspace'
+import { useDashboardReturn } from '../dashboard/DashboardHistory'
 
 const VERDICT_COLOR: Record<string, string> = { 可投: 'green', 有风险: 'orange', 不可投: 'red' }
 const EVENT_COLOR: Record<string, string> = {
@@ -25,6 +26,7 @@ const fmt = fmtUtc
 export default function ProjectDetailPage({ onNavigate }: { onNavigate?: () => void }) {
   const { id = '' } = useParams()
   const nav = useNavigate()
+  const dashboard = useDashboardReturn()
   const { href, profile, profilesLoading } = useProjectWorkspace()
   const qc = useQueryClient()
   const { data: p, isLoading } = useQuery({ queryKey: ['project-detail', id], queryFn: () => api.projectDetail(id), refetchInterval: (q) => (q.state.data?.tasks ?? []).some((t) => taskActive(t.status)) ? 3000 : false })
@@ -65,7 +67,11 @@ export default function ProjectDetailPage({ onNavigate }: { onNavigate?: () => v
       <BidSchedule project={p} />
       <Card className="project-detail-overview" size="small" title={<Space>项目时间与备注<Tag color={OUTCOME_COLOR[p.outcome]}>{p.outcome_cn}</Tag></Space>}
         extra={<Space wrap>
-          <Popconfirm title="删除项目及其生成的文件？" onConfirm={async () => { await api.deleteProject(id); nav('/') }}><Button danger>删除</Button></Popconfirm>
+          <Popconfirm title="删除项目及其生成的文件？" onConfirm={async () => {
+            await api.deleteProject(id)
+            void qc.invalidateQueries({ queryKey: ['projects'] })
+            dashboard.go()
+          }}><Button danger>删除</Button></Popconfirm>
         </Space>}>
         <Row gutter={[24, 20]}>
           <Col xs={24} xl={16}>

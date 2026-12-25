@@ -4,6 +4,8 @@ import { Spin } from 'antd'
 import AdminLayout from './layout/AdminLayout'
 import { useAuth } from './auth'
 import LoginPage from './pages/LoginPage'
+import DashboardPage from './pages/DashboardPage'
+import { homeTarget } from './dashboard/home'
 import ProjectsPage from './pages/ProjectsPage'
 import TrmConfirmPage from './pages/TrmConfirmPage'
 import WorkbenchPage from './pages/WorkbenchPage'
@@ -17,6 +19,12 @@ import ProjectWorkspace, { ProjectEntry, QualificationRedirect } from './compone
 function ProfileRedirect() {
   const { name = '' } = useParams()
   return <Navigate to={`/kb/${encodeURIComponent(name)}`} replace />
+}
+
+function HomeRedirect() {
+  const user = useAuth(s => s.user)
+  const { search } = useLocation()
+  return <Navigate to={homeTarget(user?.id ?? '', search)} replace />
 }
 
 /** 未登录 → 登录页（带回跳）；管理员专属路由对成员重定向首页。 */
@@ -39,7 +47,9 @@ export default function App() {
         <Guard>
           <AdminLayout>
             <Routes>
-              <Route path="/" element={<ProjectsPage />} />
+              <Route path="/" element={<HomeRedirect />} />
+              <Route path="/dashboard" element={<DashboardPage />} />
+              <Route path="/projects" element={<ProjectsPage />} />
               <Route path="/projects/:id" element={<ProjectWorkspace />}>
                 <Route index element={<ProjectEntry />} />
                 <Route path="trm" element={<TrmConfirmPage />} />

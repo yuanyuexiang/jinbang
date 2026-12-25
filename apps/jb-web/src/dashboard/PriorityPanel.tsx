@@ -24,14 +24,11 @@ export default function PriorityPanel({ items, onTasks }: { items: DashboardRow[
       </div>
     </div>
     {!!next.length && <div className="jb-panel jb-upcoming">
-      <header><h2>接下来</h2><button type="button" onClick={onTasks}>全部待办 <ArrowRightOutlined /></button></header>
+      <header><h2>其他待办</h2><button type="button" onClick={onTasks}>全部待办 <ArrowRightOutlined /></button></header>
       {next.map(row => <Link key={row.project.id} to={row.url}>
         <div>
-          <strong title={row.title}>{row.title}</strong>
-          <small>
-            <span className={`jb-${row.deadline.tone}`} title={row.project.deadline}>{row.deadline.summary}</span>
-            <span>{row.action}</span>
-          </small>
+          <strong>{row.action}{row.target && <span>{row.target.label}</span>}</strong>
+          <small title={row.title}>{row.title}</small>
         </div>
         <RightOutlined />
       </Link>)}

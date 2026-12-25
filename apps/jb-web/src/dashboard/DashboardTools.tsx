@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Alert, Badge, Button, Drawer, Empty, Input, type InputRef, Modal, Segmented, Spin, Tag, Tooltip } from 'antd'
@@ -6,13 +6,16 @@ import { ArrowRightOutlined, BellOutlined, DatabaseOutlined, FileSearchOutlined,
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { priorities, searchRows, type DashboardRow } from './model'
+import { isWorkspaceIndex, overviewMine } from './home'
 import { useDashboard } from './useDashboard'
 import './dashboard.css'
 import './DashboardTools.css'
 
-type Overlay = 'search' | 'tasks' | null
+type Overlay = 'search' | 'tasks'
+type Panel = { overlay: Overlay; mine: boolean } | null
 const Context = createContext<(ReturnType<typeof useDashboard> & {
-  open: (overlay: Overlay) => void; overlay: Overlay
+  open: (overlay: Overlay | null, mine?: boolean) => void
+  panel: Panel
 }) | null>(null)
 export function useWorkspaceIndex() {
   const index = useContext(Context)
@@ -21,11 +24,14 @@ export function useWorkspaceIndex() {
 }
 
 export function DashboardProvider({ children }: { children: ReactNode }) {
-  const [overlay, open] = useState<Overlay>(null)
+  const [panel, setPanel] = useState<Panel>(null)
+  const open = useCallback((overlay: Overlay | null, mine = false) => {
+    setPanel(overlay ? { overlay, mine } : null)
+  }, [])
   const { pathname } = useLocation()
   const user = useAuth(s => s.user)
   const enabled = !!user && !user.must_change_password
-  const data = useDashboard(enabled && (pathname === '/' || !!overlay))
+  const data = useDashboard(enabled && (isWorkspaceIndex(pathname) || !!panel))
   useEffect(() => {
     if (!enabled) return
     const shortcut = (e: KeyboardEvent) => {
@@ -37,31 +43,38 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [enabled])
-  useEffect(() => open(null), [pathname])
-  return <Context.Provider value={{ ...data, open, overlay }}>{children}</Context.Provider>
+  }, [enabled, open])
+  useEffect(() => open(null), [pathname, open])
+  return <Context.Provider value={{ ...data, open, panel }}>{children}</Context.Provider>
 }
 
 export function DashboardTools() {
-  const { rows, overlay, open, checking, loading, error, partial, retry } = useWorkspaceIndex()
-  const { pathname } = useLocation()
-  const count = pathname === '/' ? priorities(rows).length : 0
+  const { rows, panel, open, checking, loading, error, partial, retry } = useWorkspaceIndex()
+  const { pathname, search } = useLocation()
+  const user = useAuth(s => s.user)
+  const index = isWorkspaceIndex(pathname)
+  const owner = new URLSearchParams(search).get('owner')
+  const scopeMine = index && (pathname.toLowerCase().startsWith('/dashboard')
+    ? overviewMine(owner, user?.role) : owner === 'me')
+  const mine = panel?.overlay === 'tasks' ? panel.mine : scopeMine
+  const tasks = index || panel?.overlay === 'tasks'
+    ? priorities(mine ? rows.filter(r => r.project.assignee?.id === user?.id) : rows) : []
   const close = () => open(null)
   return <>
     <button type="button" className="jb-find" onClick={() => open('search')} aria-label="全局搜索"
-      aria-keyshortcuts="Control+k Meta+k" aria-haspopup="dialog" aria-expanded={overlay === 'search'} title="搜索项目、企业或待办">
+      aria-keyshortcuts="Control+k Meta+k" aria-haspopup="dialog" aria-expanded={panel?.overlay === 'search'} title="搜索项目、企业或待办">
       <SearchOutlined /><span>全局搜索</span><kbd>{/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'} K</kbd>
     </button>
     <Tooltip title="待办中心">
-      <Button aria-label="待办中心" type="text" onClick={() => open('tasks')}>
-        <Badge count={count} size="small" offset={[3, -2]}><BellOutlined style={{ fontSize: 19 }} /></Badge>
+      <Button aria-label="待办中心" type="text" onClick={() => open('tasks', scopeMine)}>
+        <Badge count={index ? tasks.length : 0} size="small" offset={[3, -2]}><BellOutlined style={{ fontSize: 19 }} /></Badge>
       </Button>
     </Tooltip>
-    {overlay === 'search' && <GlobalSearch onClose={close} />}
-    {overlay === 'tasks' && <Drawer open title="待办中心" onClose={close} width="min(560px, 100vw)">
+    {panel?.overlay === 'search' && <GlobalSearch onClose={close} />}
+    {panel?.overlay === 'tasks' && <Drawer open title="待办中心" onClose={close} width="min(560px, 100vw)">
       {error || partial ? <Alert type="warning" showIcon message="部分状态暂不可用，请进入项目核对"
         action={<Button onClick={retry} size="small">重试</Button>} /> : null}
-      <TaskList rows={priorities(rows)} loading={loading || checking} onClose={close} />
+      <TaskList rows={tasks} mine={mine} loading={loading || checking} onClose={close} />
     </Drawer>}
   </>
 }
@@ -119,16 +132,17 @@ function GlobalSearch({ onClose }: { onClose: () => void }) {
   </Modal>
 }
 
-function TaskList({ rows, loading, onClose }: { rows: DashboardRow[]; loading: boolean; onClose: () => void }) {
-  const id = useAuth(s => s.user?.id)
-  const [mine, setMine] = useState(false)
-  const items = rows.filter(r => !mine || r.project.assignee?.id === id)
+function TaskList({ rows, mine, loading, onClose }: {
+  rows: DashboardRow[]; mine: boolean; loading: boolean; onClose: () => void
+}) {
+  const { open } = useWorkspaceIndex()
   return <div className="jb-task-list">
-    <Segmented options={['全部待办', '我负责的']} onChange={v => setMine(v === '我负责的')} />
+    <Segmented options={['全部待办', '我负责的']} value={mine ? '我负责的' : '全部待办'}
+      onChange={v => open('tasks', v === '我负责的')} />
     <p>按项目汇总临期、风险与待核对事项。已递交项目不计入。</p>
     {loading && <Spin size="small" />}
-    {!loading && !items.length && <Empty description="暂无待办" />}
-    {items.map(r => <Link to={r.url} onClick={onClose} key={r.project.id}>
+    {!loading && !rows.length && <Empty description="暂无待办" />}
+    {rows.map(r => <Link to={r.url} onClick={onClose} key={r.project.id}>
       <strong>{r.title}</strong>
       <span>{[r.target?.profile, r.target?.label, r.reason].filter(Boolean).join(' · ')}</span>
       <div><Tag color={r.deadline.overdue ? 'default' : r.deadline.dueSoon ? 'orange' : 'blue'}>{r.project.deadline || '截止时间待核对'}</Tag>

@@ -1,40 +1,66 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from 'react'
+import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { projectReturnTo } from '../projectNavigation'
 import type { AnalysisSelection } from './analyticsModel'
+import { isWorkspaceIndex } from './home'
 
 type View = { search: string; page: number; analysis?: AnalysisSelection }
-type Snapshot = { key: string; params: string; view: View }
-const Memory = createContext<MutableRefObject<Snapshot | undefined> | null>(null)
+type IndexPath = '/dashboard' | '/projects'
+type OverviewOrigin = { key: string; params: string }
+type Snapshot = {
+  key: string; path: IndexPath; params: string; view: View; scroll: number; overview?: OverviewOrigin
+}
+type History = { last?: Snapshot; pages: Map<string, Snapshot> }
+const Memory = createContext<History | null>(null)
 
-// 只在本次登录中暂存视图。搜索词、成员和图表选择不进 URL，也不缓存业务数据。
+// 以浏览器历史条目区分多次下钻。只暂存最近 20 个视图，不缓存项目数据。
+const maxViews = 20
 export function DashboardHistory({ children }: { children: ReactNode }) {
-  const last = useRef<Snapshot>()
+  const [memory] = useState<History>(() => ({ pages: new Map() }))
   const { pathname, search } = useLocation()
   useLayoutEffect(() => {
-    if (pathname === '/' || pathname.startsWith('/projects/')) return
+    if (isWorkspaceIndex(pathname) || pathname.startsWith('/projects/')) return
     if (pathname.startsWith('/kb/') && projectReturnTo(new URLSearchParams(search).get('returnTo'))) return
-    last.current = undefined
-  }, [pathname, search])
-  return <Memory.Provider value={last}>{children}</Memory.Provider>
+    memory.last = undefined
+    memory.pages.clear()
+  }, [memory, pathname, search])
+  return <Memory.Provider value={memory}>{children}</Memory.Provider>
 }
 
 export function useDashboardView() {
   const memory = useContext(Memory)!
-  const { key, search: params, state } = useLocation()
-  const [view, setView] = useState<View>(() => {
-    const saved = memory.current
-    return saved && (saved.key === key || saved.key === state?.dashboardKey)
-      ? saved.view : { search: '', page: 1 }
-  })
-  useLayoutEffect(() => { memory.current = { key, params, view } }, [memory, key, params, view])
-  return { ...view, update: (change: Partial<View>) => setView(v => ({ ...v, ...change })) }
+  const { pathname, key, search: params, state } = useLocation()
+  const path: IndexPath = pathname.toLowerCase().startsWith('/dashboard') ? '/dashboard' : '/projects'
+  const overview: OverviewOrigin | undefined = state?.overview
+  const action = useNavigationType()
+  const restore = (): { key: string; view: View; scroll: number } => {
+    const saved = memory.pages.get(key) ?? memory.pages.get(state?.dashboardKey)
+    const entry = saved?.path === path ? saved : undefined
+    return { key, view: entry?.view ?? { search: '', page: 1 }, scroll: entry?.scroll ?? 0 }
+  }
+  const [entry, setEntry] = useState(restore)
+  // 同一列表内换筛选使用 replace，保留刚输入的关键词。后退和前进恢复各自的视图。
+  if (entry.key !== key) setEntry(action === 'REPLACE' ? { ...entry, key } : restore())
+
+  useLayoutEffect(() => {
+    const snapshot = { key, path, params, view: entry.view, overview, scroll: 0 }
+    memory.last = snapshot
+    memory.pages.delete(key)
+    memory.pages.set(key, snapshot)
+    if (memory.pages.size > maxViews) memory.pages.delete(memory.pages.keys().next().value!)
+    return () => { snapshot.scroll = window.scrollY }
+  }, [memory, path, key, params, entry.view, overview])
+  useLayoutEffect(() => { window.scrollTo(0, entry.scroll) }, [entry.scroll])
+  const update = (change: Partial<View>) => setEntry(e => ({ ...e, view: { ...e.view, ...change } }))
+  return { ...entry.view, overview, update }
 }
 
 export function useDashboardReturn() {
-  const saved = useContext(Memory)?.current
+  const saved = useContext(Memory)?.last
   const nav = useNavigate()
-  const label = saved?.view.analysis ? '返回项目分析'
-    : saved && (saved.params || saved.view.search || saved.view.page > 1) ? '返回工作台' : '全部投标项目'
-  return { label, go: () => nav({ pathname: '/', search: saved?.params }, { state: { dashboardKey: saved?.key } }) }
+  const label = saved?.path === '/dashboard' ? '返回投标总览'
+    : saved?.view.analysis ? '返回项目分析'
+    : saved ? '返回投标项目' : '全部投标项目'
+  return { label, go: () => nav({ pathname: saved?.path ?? '/projects', search: saved?.params ?? '?scope=all' },
+    { state: { dashboardKey: saved?.key, overview: saved?.overview } }) }
 }
