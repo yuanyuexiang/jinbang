@@ -1,12 +1,14 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { Navigate, Outlet, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
+import { CalendarOutlined, DownOutlined, UpOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Drawer, Select, Space, Spin, Tabs, Typography } from 'antd'
 import { api, ProjectDetail } from '../api'
 import ProjectDetailPage from '../pages/ProjectDetailPage'
 import { useAuth } from '../auth'
 import { errorMessage } from '../uiLabels'
 import { nextProjectAction, packageIndex, projectReady, ProjectSelection, ProjectView, projectUrl } from '../projectNavigation'
+import BidSchedule, { DeadlineBadge } from './BidSchedule'
 import './ProjectWorkspace.css'
 
 interface Workspace {
@@ -45,6 +47,7 @@ function WorkspaceContent({ id }: { id: string }) {
   const { pathname } = useLocation()
   const nav = useNavigate()
   const [detailsOpen, setDetailsOpen] = useState(false)
+  const [scheduleOpen, setScheduleOpen] = useState(false)
   const [selectionLocked, setSelectionLocked] = useState(false)
   const { data: project, error, isLoading } = useQuery({
     queryKey: ['project-detail', id], queryFn: () => api.projectDetail(id), refetchInterval: 5000,
@@ -94,9 +97,17 @@ function WorkspaceContent({ id }: { id: string }) {
   return <Context.Provider value={value}>
     <Card size="small" className="project-workspace">
       <div className="project-workspace-heading">
-        <div><Typography.Text type="secondary">{project.batch_no || '读取中'} · 截止 {project.deadline || '待核对'}</Typography.Text>
+        <div><Space size={[8, 4]} wrap>
+          <Typography.Text type="secondary">{project.batch_no || '读取中'} · 投标截止 {project.deadline}</Typography.Text>
+          <DeadlineBadge value={project.deadline} />
+        </Space>
           <Typography.Title level={1}>{project.batch_name || project.filename}</Typography.Title></div>
-        <Space wrap><Button onClick={() => nav('/')}>全部投标项目</Button>
+        <Space wrap>
+          {active !== 'overview' && <Button icon={<CalendarOutlined />} aria-expanded={scheduleOpen}
+            aria-controls="project-bid-schedule" onClick={() => setScheduleOpen(open => !open)}>
+            投标日程 {scheduleOpen ? <UpOutlined /> : <DownOutlined />}
+          </Button>}
+          <Button onClick={() => nav('/')}>全部投标项目</Button>
           <Button onClick={() => setDetailsOpen(true)}>项目信息</Button></Space>
       </div>
       <div className="project-workspace-selection">
@@ -106,6 +117,9 @@ function WorkspaceContent({ id }: { id: string }) {
           disabled={selectionLocked || !ready} onChange={value.setPkgIndex} placeholder="采购包尚未读取"
           options={project.package_list.map((p, i) => ({ value: i, label: `${p.sub_no} ${p.pkg_no} · ${p.project_name || p.sub_name || '采购包'}` }))} /></div>
       </div>
+      {active !== 'overview' && <div id="project-bid-schedule" hidden={!scheduleOpen}>
+        {scheduleOpen && <BidSchedule project={project} />}
+      </div>}
       {profileError && <Alert type="error" message="无法读取企业档案" description={errorMessage(profileError)} />}
       {!profileError && requestedProfile && !profile && profiles.length > 0 && <Alert type="warning" message="原选择的企业已不可用，请重新选择" />}
     </Card>
@@ -126,7 +140,7 @@ export function ProjectEntry() {
   if (profilesLoading && project.confirmed) return <Spin />
   const resultKey = project.package_list[pkgIndex]?.result_key ?? ''
   const next = nextProjectAction(project, { resultKey, profile })
-  if (!next.route) return <ProjectDetailPage />
+  if (project.outcome === 'submitted' || !next.route) return <ProjectDetailPage />
   return <Navigate replace to={href(next.route, pkgIndex, next.view)} />
 }
 

@@ -5,7 +5,8 @@ import { Alert, Button, Card, Col, Descriptions, Input, Popconfirm, Row, Select,
 import { api, fmtUtc, ProjectEvent } from '../api'
 import { errorMessage, reviewLevelLabel, taskKindLabel, taskMessageLabel } from '../uiLabels'
 import { packageAction, projectReady, taskActive } from '../projectNavigation'
-import { DaysLeft, OUTCOME_COLOR } from './ProjectsPage'
+import { OUTCOME_COLOR } from '../deadline'
+import BidSchedule, { DeadlineBadge } from '../components/BidSchedule'
 import { useProjectWorkspace } from '../components/ProjectWorkspace'
 
 const VERDICT_COLOR: Record<string, string> = { 可投: 'green', 有风险: 'orange', 不可投: 'red' }
@@ -14,6 +15,7 @@ const EVENT_COLOR: Record<string, string> = {
   exported: 'green', outcome: 'green', deadline: 'orange',
 }
 const EVENT_CN: Record<string, string> = {
+  assignment: '项目分工',
   plans_confirmed: '确认拟实施响应', parsed: '读取采购文件', confirmed: '确认', qualified: '自检', generated: '生成', reviewed: '审查', scored: '评分', exported: '导出', outcome: '结果', deadline: '时间',
 }
 const OUTCOMES = [{ value: '', label: '在投' }, { value: 'submitted', label: '已递交' }, { value: 'won', label: '中标' }, { value: 'lost', label: '未中标' }, { value: 'abandoned', label: '放弃' }]
@@ -60,23 +62,24 @@ export default function ProjectDetailPage({ onNavigate }: { onNavigate?: () => v
           <Button loading={retryParse.isPending} disabled={p.tasks.some(t => taskActive(t.status))}>重试解析</Button>
         </Popconfirm>} />}
 
+      <BidSchedule project={p} />
       <Card className="project-detail-overview" size="small" title={<Space>项目时间与备注<Tag color={OUTCOME_COLOR[p.outcome]}>{p.outcome_cn}</Tag></Space>}
         extra={<Space wrap>
           <Popconfirm title="删除项目及其生成的文件？" onConfirm={async () => { await api.deleteProject(id); nav('/') }}><Button danger>删除</Button></Popconfirm>
         </Space>}>
         <Row gutter={[24, 20]}>
           <Col xs={24} xl={16}>
-            <Descriptions size="small" column={2} bordered labelStyle={{ width: 96, whiteSpace: 'nowrap' }}>
-              <Descriptions.Item label="投标截止" span={2}>
+            <Descriptions size="small" column={{ xs: 1, sm: 1, md: 2 }} bordered labelStyle={{ width: 96, whiteSpace: 'nowrap' }}>
+              <Descriptions.Item label="投标截止" span="filled">
                 <Space wrap>
-                  <Input size="small" style={{ width: 170 }} value={deadline} onChange={(e) => setDeadline(e.target.value)} placeholder="YYYY-MM-DD HH:MM" />
-                  <DaysLeft days={p.days_left} deadline={p.deadline} />
-                  {p.deadline_manual ? <Tag>人工录入</Tag> : p.deadline ? <Tag color="blue">来自招标公告</Tag> : null}
+                  <Input aria-label="投标截止（北京时间）" size="small" style={{ width: 170, maxWidth: '100%' }} value={deadline} onChange={(e) => setDeadline(e.target.value)} placeholder="YYYY-MM-DD HH:MM" />
+                  <DeadlineBadge value={deadline} />
+                  {timeDirty ? <Tag>时间待保存</Tag> : p.deadline_manual ? <Tag>人工维护</Tag> : p.deadline ? <Tag color="blue">来自招标公告</Tag> : null}
                 </Space>
               </Descriptions.Item>
-              <Descriptions.Item label="开标时间" span={2}>
+              <Descriptions.Item label="开标时间" span="filled">
                 <Space wrap>
-                  <Input size="small" style={{ width: 170 }} value={openTime} onChange={(e) => setOpenTime(e.target.value)} placeholder="YYYY-MM-DD HH:MM" />
+                  <Input aria-label="开标时间（北京时间）" size="small" style={{ width: 170, maxWidth: '100%' }} value={openTime} onChange={(e) => setOpenTime(e.target.value)} placeholder="YYYY-MM-DD HH:MM" />
                   {p.key_terms.bid_open_note && <Typography.Text type="secondary">公告：{p.key_terms.bid_open_note}</Typography.Text>}
                   {timeDirty && <Button size="small" loading={patch.isPending} onClick={() => patch.mutate({ deadline, open_time: openTime })}>保存时间</Button>}
                 </Space>

@@ -1,0 +1,116 @@
+.bid-deadline-badge {
+  display: inline-block;
+  padding: 0 7px;
+  color: #1b4d85;
+  background: #edf4fc;
+  font-size: 12px;
+  line-height: 21px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.bid-deadline-badge.is-late,
+.bid-deadline-badge.is-unknown { color: #56677d; background: #eef1f6; }
+.bid-deadline-badge.is-urgent { color: #ac3327; background: #fff0ec; }
+.bid-deadline-badge.is-soon { color: #87540a; background: #fff6e3; }
+.bid-schedule {
+  container-type: inline-size;
+  color: #193961;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 13px 16px 10px;
+  border-radius: 9px;
+  border: 1px solid #e1e9f3;
+  background: linear-gradient(115deg, #f5f8fd, #fcfdff);
+}
+.project-workspace .bid-schedule { margin-top: 14px; }
+.bid-schedule-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  color: #60728b;
+  font-size: 12px;
+}
+.bid-schedule-head strong { font-size: 14px; color: #193961; }
+.bid-schedule-head strong .anticon { margin-right: 3px; }
+.bid-schedule-head span:last-child { margin-left: auto; }
+.bid-schedule ol {
+  display: flex;
+  margin: 11px -6px 0;
+  padding: 0;
+  list-style: none;
+}
+.bid-schedule li { position: relative; flex: 1; min-width: 0; }
+.bid-schedule li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  width: 100%;
+  border-top: 1px solid #c8d6e7;
+}
+.bid-schedule button {
+  position: relative;
+  background: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  text-align: left;
+  width: 100%;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.bid-schedule button:hover { background: #214e8508; }
+.bid-schedule button:focus-visible { outline: 2px solid #2165e8; }
+.bid-schedule-node {
+  width: 11px;
+  height: 11px;
+  margin-bottom: 4px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid #31578a;
+  box-shadow: 0 0 0 3px #f7faff;
+}
+.bid-schedule-event { font-weight: 600; }
+.bid-schedule-event .anticon { margin-left: 2px; font-size: 11px; color: #71849d; }
+.bid-schedule-time { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; max-width: 100%; }
+.bid-schedule-hint { font-size: 12px; color: #63748d; }
+.bid-schedule .is-past, .bid-schedule .is-unknown { color: #596e88; }
+.bid-schedule .is-past .bid-schedule-node { border-color: #a2b3c8; }
+.bid-schedule .is-unknown .bid-schedule-node { border: 1px dashed #7791b1; }
+.bid-schedule .is-next .bid-schedule-node { background: #c88c23; border-color: #c88c23; box-shadow: 0 0 0 4px #ffedc7; }
+.bid-schedule .is-next .bid-schedule-time { font-weight: 600; }
+.bid-schedule .is-next .bid-schedule-hint { color: #87540a; }
+.bid-schedule-details { width: min(310px, 73vw); overflow-wrap: anywhere; font-size: 13px; line-height: 1.7; }
+.bid-schedule-details strong { color: #17365c; }
+.bid-schedule-source { color: #60728b; font-size: 12px; border-top: 1px solid #e6edf6; margin-top: 8px; padding-top: 6px; }
+
+@container (max-width: 740px) {
+  .bid-schedule ol { display: block; }
+  .bid-schedule li:not(:last-child)::before {
+    top: 16px;
+    left: 11px;
+    height: 100%;
+    width: 0;
+    border-left: 1px solid #c8d6e7;
+    border-top: 0;
+  }
+  .bid-schedule button {
+    display: grid;
+    grid-template-columns: 15px 105px minmax(0, 1fr) auto;
+    gap: 2px 8px;
+    padding-block: 7px;
+  }
+  .bid-schedule-node { margin: 4px 0 0; }
+  .bid-schedule-hint { align-self: center; }
+}
+@container (max-width: 480px) {
+  .bid-schedule button { grid-template-columns: 15px 1fr auto; }
+  .bid-schedule-time { grid-column: 2 / -1; }
+  .bid-schedule-hint { grid-column: 3; grid-row: 1; }
+}

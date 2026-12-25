@@ -38,7 +38,17 @@ const json = (body: unknown, method = 'PUT'): RequestInit => ({
   method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 })
 
+export interface Assignee { id: string; name: string }
+export interface PackageSnapshot {
+  pkg_index: number; result_key: string; label: string; profile: string | null
+  next_action: WorkflowAction; can_export: boolean; generation_id: string | null
+  issues: { code: string; message: string }[]
+}
+export interface ProjectSnapshot {
+  project_id: string; packages: PackageSnapshot[]; error: string | null
+}
 export interface Project {
+  assignee?: Assignee | null
   id: string; filename: string; status: string; batch_name: string; batch_no: string
   error: string; created_at: string; updated_at: string; confirmed: boolean
   deadline: string; open_time: string; deadline_manual: boolean; days_left: number | null
@@ -357,6 +367,12 @@ export const api = {
   saveProfile: (name: string, p: CompanyProfile) => req<{ ok: boolean }>(`/api/profiles/${encodeURIComponent(name)}`, json(p)),
   health: () => req<{ status: string; task_mode: string }>('/api/health'),
   projects: (active?: boolean) => req<Project[]>(`/api/projects${active === undefined ? '' : `?active=${active}`}`),
+  projectIndex: () => req<Project[]>('/api/projects?compact=true'),
+  dashboard: (ids: string[], signal: AbortSignal) => req<ProjectSnapshot[]>('/api/dashboard/workflows', {
+    ...json({ project_ids: ids }, 'POST'), signal,
+  }),
+  assign: (id: string, user_id: string | null, expected_id: string | null) =>
+    req<{ assignee: Assignee | null }>(`/api/projects/${id}/assignee`, json({ user_id, expected_id })),
   project: (id: string) => req<Project>(`/api/projects/${id}`),
   projectDetail: (id: string) => req<ProjectDetail>(`/api/projects/${id}/detail`),
   patchProject: (id: string, fields: Partial<Pick<Project, 'deadline' | 'open_time' | 'outcome' | 'notes'>>) =>

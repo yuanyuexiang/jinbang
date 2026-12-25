@@ -10,6 +10,7 @@ import { COMPANY_NAME, COPYRIGHT_NOTICE } from '../branding'
 import SidebarHelp from '../components/SidebarHelp'
 import UserAvatar from '../components/UserAvatar'
 import ProfileModal from '../components/ProfileModal'
+import { DashboardProvider, DashboardTools } from '../dashboard/DashboardTools'
 
 const { Sider, Header, Content } = Layout
 
@@ -70,6 +71,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
 
 
   return (
+    <DashboardProvider key={user?.id}>
     <Layout className="admin-shell">
       <Sider className="admin-sidebar" breakpoint="lg" onBreakpoint={small => { if (small) setCollapsed(true) }} collapsed={collapsed} collapsedWidth={72} width={224}>
         <Link to="/" className="admin-logo" aria-label="金榜首页">
@@ -79,9 +81,11 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
         <div className="admin-navigation">
         {!collapsed && <div className="admin-nav-label">工作空间</div>}
         <Menu theme="dark" mode="inline" selectedKeys={[selected]}
+          onClick={() => { if (window.matchMedia('(max-width: 700px)').matches) setCollapsed(true) }}
           items={[
             { key: '/', icon: <FileSearchOutlined />, label: <Link to="/">投标项目</Link> },
             { key: '/kb', icon: <DatabaseOutlined />, label: <Link to="/kb">企业资料</Link> },
+            { type: 'divider' },
             ...(isAdmin ? [{ key: '/users', icon: <TeamOutlined />, label: <Link to="/users">用户与权限</Link> }] : []),
             { key: '/settings', icon: <SettingOutlined />, label: <Link to="/settings">系统设置</Link> },
           ]} />
@@ -91,11 +95,13 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
           <SidebarHelp collapsed={collapsed} />
         </footer>
       </Sider>
+      {!collapsed && <button className="jb-nav-shade" aria-label="关闭侧栏" onClick={() => setCollapsed(true)} />}
       <Layout className="admin-main">
         <Header className="admin-header">
           <Button type="text" className="admin-menu-toggle" aria-label={collapsed ? '展开导航' : '收起导航'} icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} onClick={toggleSidebar} />
           <Breadcrumb items={page.title === section ? [{ title: section }] : [{ title: <Link to={selected}>{section}</Link> }, { title: page.title }]} />
           <div className="admin-header-spacer" />
+          {user && !user.must_change_password && <DashboardTools />}
           {user && (
             <Dropdown menu={{ items: [
               { key: 'profile', label: '个人资料', disabled: user.must_change_password, onClick: () => setProfileOpen(true) },
@@ -114,7 +120,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
           )}
         </Header>
         <Content className="admin-content">
-          {!pathname.startsWith('/projects/') && <div className="admin-page-heading"><div><h1>{page.title}</h1><p>{page.description}</p></div><span className="admin-workspace-label">{COMPANY_NAME}</span></div>}
+          {pathname !== '/' && !pathname.startsWith('/projects/') && <div className="admin-page-heading"><div><h1>{page.title}</h1><p>{page.description}</p></div><span className="admin-workspace-label">{COMPANY_NAME}</span></div>}
           {isAdmin && devSecret && <Alert type="warning" showIcon style={{ marginBottom: 16 }} message="系统正在使用默认安全密钥，存在账号冒用风险。请联系系统维护人员设置专用安全密钥（JB_SECRET_KEY）。" />}
           {user?.must_change_password ? <Alert type="info" message="请先完成初始密码修改，再使用系统。" /> : children}
         </Content>
@@ -123,5 +129,6 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
       {profileOpen && <ProfileModal onClose={() => setProfileOpen(false)} />}
       <PasswordModal open={pwOpen || !!user?.must_change_password} forced={!!user?.must_change_password} onClose={() => setPwOpen(false)} />
     </Layout>
+    </DashboardProvider>
   )
 }
