@@ -10,7 +10,10 @@ import { api, KeyTerms, PackageTRM, TRM } from '../api'
 import { ArrowRightOutlined, CheckCircleOutlined, DownOutlined, DownloadOutlined, FileSearchOutlined,
   InfoCircleOutlined, UpOutlined, WarningOutlined } from '@ant-design/icons'
 import SourceDocument from '../components/DocumentReader'
-import { packageLabel, reviewIssues, reviewTarget, scoringSummary, type ReviewIssue } from './trmReview'
+import {
+  distinctLabels, packageLabel, preferredSpecSource, reviewIssues, reviewTarget, scoringSummary,
+  specContent, specLabels, type ReviewIssue,
+} from './trmReview'
 import './TrmConfirmPage.css'
 
 const { Text } = Typography
@@ -84,10 +87,23 @@ function KeyTermsForm({ kt, onChange }: { kt: KeyTerms; onChange: (k: KeyTerms) 
   )
 }
 
+function SpecSummary({ doc }: { doc: PackageTRM['spec_docs'][number] }) {
+  switch (specContent(doc)) {
+    case 'reference': return <Tag color="orange">转引采购文件</Tag>
+    case 'unreadable': return <Tag color="orange">未识别有效正文，请核对原文</Tag>
+    case 'body': return <Tag>按附件逐项响应</Tag>
+    case 'parameters': return <>
+      （参数 {doc.param_rows.length} 行，重点要求 {doc.param_rows.filter(row => row.star).length} 项）
+      {!doc.structured && <Tag>按附件逐项响应</Tag>}
+    </>
+  }
+}
+
 function PackagePanel({ pkg, index, onChange, onSource }: {
   pkg: PackageTRM; index: number; onChange: (p: PackageTRM) => void; onSource: (file: string) => void
 }) {
   const paths = Object.values(pkg.sources ?? {}).flat()
+  const docLabels = specLabels(pkg.spec_docs)
   return (
     <Space className="workspace-page" direction="vertical" style={{ width: '100%' }} size="middle">
       {pkg.quote_spec && <QuoteSpecReview pkg={pkg} index={index} onChange={onChange} />}
@@ -131,8 +147,10 @@ function PackagePanel({ pkg, index, onChange, onSource }: {
             e.stopPropagation()
             onSource('spec:' + si)
           }}>查看规范原文</Button>,
-          label: <>技术规范书 {sd.spec_id || sd.title} {sd.reference_only ? <Tag color="orange">转引采购文件</Tag> : <>（参数 {sd.param_rows.length} 行，重点要求 {sd.param_rows.filter((r) => r.star).length} 项）{!sd.structured && <Tag style={{ marginLeft: 8 }}>按附件逐项响应</Tag>}</>}</>,
-          children: sd.reference_only ? <Text style={{ overflowWrap: 'anywhere' }}>{pkg.quote_spec?.reference_text} {sd.source}</Text> : (
+          label: <>技术规范书 {docLabels[si]} <SpecSummary doc={sd} /></>,
+          children: specContent(sd) !== 'parameters' ? (
+            <Text style={{ overflowWrap: 'anywhere' }}>{sd.reference_only && pkg.quote_spec?.reference_text} {sd.source}</Text>
+          ) : (
             <Table size="small" scroll={{ x: 660 }} rowKey="row" pagination={{ pageSize: 20 }} dataSource={sd.param_rows}
               columns={[
                 { title: '序号', dataIndex: 'row', width: 50 },
@@ -173,6 +191,9 @@ function ReviewSummary({ trm, index, current, packages, locate, readSource }: {
   const [expanded, setExpanded] = useState<'packages' | 'warnings'>()
   const other = packages.map((issues, i) => ({ issues, i })).filter(row => row.i !== index && row.issues.length)
   const sources = current.filter(i => i.kind === 'source')
+  const specSource = preferredSpecSource(trm.packages[index]?.spec_docs)
+  const specButton = specSource && <Button size={sources.length ? 'small' : 'middle'}
+    onClick={() => readSource(specSource)}>查看规范附件</Button>
   const toggle = (name: 'packages' | 'warnings') => setExpanded(expanded === name ? undefined : name)
   const jump = (issue: ReviewIssue, i: number) => {
     setExpanded(undefined)
@@ -198,6 +219,7 @@ function ReviewSummary({ trm, index, current, packages, locate, readSource }: {
       </div>
       <div className="trm-source-actions">
         <Button icon={<FileSearchOutlined />} onClick={() => readSource('main')}>查看采购原文</Button>
+        {!sources.length && specButton}
         <Button icon={<DownloadOutlined />} href={api.sourceArchiveUrl(id)}>下载原包核对附件</Button>
       </div>
     </div>
@@ -221,7 +243,7 @@ function ReviewSummary({ trm, index, current, packages, locate, readSource }: {
         </div>)}
       </div>
       <div className="trm-source-actions">
-        {!!trm.packages[index]?.spec_docs.length && <Button size="small" onClick={() => readSource('spec:0')}>查看规范附件</Button>}
+        {specButton}
         <Button size="small" onClick={() => nav('/projects?new=1')}>补交完整包</Button>
       </div>
     </div>}
@@ -301,6 +323,7 @@ export default function TrmConfirmPage() {
   if (isLoading || !trm || !data) return <Spin />
 
   const pkg = trm.packages[pkgIndex]
+  const labels = distinctLabels(trm.packages.map(packageLabel))
   const { batch, packages } = reviewIssues(trm, data.issues)
   const current = [...batch, ...(packages[pkgIndex] ?? [])]
   if (!pkg) current.push({ kind: 'source', label: '未识别到当前采购包', action: '请核对采购文件是否完整。' })
@@ -364,7 +387,7 @@ export default function TrmConfirmPage() {
         </> },
         { key: 'pk', label: `采购包（${trm.packages.length}）`, children: trm.packages.length > 1 ? (
           <Tabs className="package-tabs" tabPosition="top" activeKey={String(pkgIndex)} onChange={key => setPkgIndex(Number(key))} items={trm.packages.map((p, i) => ({
-            key: String(i), disabled: !!saving, label: <>{packageLabel(p, i)} {!!packages[i].length && <span className="trm-count">{packages[i].length} 项</span>}</>,
+            key: String(i), disabled: !!saving, label: <>{labels[i]} {!!packages[i].length && <span className="trm-count">{packages[i].length} 项</span>}</>,
             children: packagePanel(p, i),
           }))} />
         ) : pkg ? packagePanel(pkg, pkgIndex) : null },
@@ -393,10 +416,11 @@ export default function TrmConfirmPage() {
           </Space>
         ) },
       ]} />
-      <Drawer title={`采购原文 · ${pkg ? packageLabel(pkg, pkgIndex) : '采购主文件'}`}
+      <Drawer title={`采购原文 · ${labels[pkgIndex] || '采购主文件'}`}
         width="min(900px, 96vw)" open={!!source} onClose={() => setSource(undefined)}>
         <Select aria-label="选择采购原件" style={{ width: '100%', marginBottom: 16 }} value={source} onChange={setSource}
-          options={[{ value: 'main', label: '采购主文件' }, ...(pkg?.spec_docs ?? []).map((spec, index) => ({ value: `spec:${index}`, label: spec.title || spec.spec_id || spec.source }))]} />
+          options={[{ value: 'main', label: '采购主文件' }, ...specLabels(pkg?.spec_docs ?? [], 'preview')
+            .map((label, index) => ({ value: `spec:${index}`, label }))]} />
         {source && <SourceDocument key={source} id={id} pkgIndex={pkgIndex} source={source} />}
       </Drawer>
       </ConfigProvider>

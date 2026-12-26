@@ -25,8 +25,10 @@ def generation_issues(trm: TRM, pkg: PackageTRM) -> list[dict]:
         reference = any(s.reference_only for s in pkg.spec_docs)
         issues.append({'category': '原文件待核对', 'code': 'spec_missing', 'field': 'spec_docs',
                        'message': ('已找到技术规范附件，正文转引采购文件，未匹配到可供响应的本包明细'
-                                   if reference else '未识别到可响应的技术规范正文'),
-                       'action': '请核对项目名称及单独成册的规范正文，补齐后上传完整包', 'blocking': True})
+                                   if reference else '已找到附件，未读到可逐项响应的技术规范正文或参数表'
+                                   if pkg.spec_docs else '未识别到可响应的技术规范正文'),
+                       'action': ('请先核对规范附件及本包原件，确认缺件后再补交完整包'
+                                  if pkg.spec_docs else '请核对本包的技术规范及附件，缺件时补交完整包'), 'blocking': True})
     for warning in trm.warnings:
         issues.append({'category': '招标原件提示', 'message': warning, 'code': 'warning',
                        'action': '以当前包号、需求清单及匹配的正文为依据，核对冲突附件', 'blocking': False})

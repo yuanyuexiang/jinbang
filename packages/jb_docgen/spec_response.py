@@ -23,6 +23,7 @@ from docx.shared import Cm
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 from jb_kb.models import Product
+from jb_parser.extract import goods_parameter_rows
 from jb_parser.trm import SpecDoc, SpecParamRow
 
 from . import master as M
@@ -134,11 +135,75 @@ def _looks_header(cells: list[str]) -> bool:
     return not re.search(r"\d", joined) and any(k in joined for k in _TABLE_HEADER_KW)
 
 
+def _goods_response(table: Table, rows: list[list[str]], product: Optional[Product],
+                    following: Optional[list[str]]) -> Optional[int]:
+    """老版物资规范的投标人栏独立于项目需求栏。仅回填明确的空白数值格。"""
+    title = M.norm("".join(rows[0]))
+    head = M.norm("".join("".join(row) for row in rows[:4]))
+    if ("组件材料选填表" in title or "技术参数选填表" in title
+            or ("项目需求标准选项值" in head and "项目需求值或表述" in head)):
+        return 0  # 由项目单位选填，不能追加响应列。
+    components = "组件材料配置表" in title
+    if not components and not ("项目货物需求" in head and "技术特性参数表" in title):
+        return None
+
+    def remind(message: str) -> None:
+        if following is not None:
+            following.append(todo(message))
+
+    labels = [M.norm(v).rstrip("：:") for v in rows[1]] if len(rows) > 1 else []
+    missing = [name for name in ("项目单位", "项目名称") if name in labels]
+    if missing:
+        remind(f"{title}请按本包货物清单填写{'、'.join(missing)}")
+    if components:
+        # 型式规格、数量及产地不能从项目要求推断，保留原表并逐项提示。
+        if "投标人" in head and "响应" in head:
+            for row in rows[4:]:
+                if len(row) >= 9 and row[0].isdigit() and row[1] and not all(row[5:9]):
+                    remind(f"组件材料配置表第{row[0]}项「{row[1]}」请核实并补齐规格、数量、制造商和原产地")
+        return 0
+
+    entries = goods_parameter_rows(table)
+    if not entries:
+        remind("请按原件核对技术特性参数表的逐项响应")
+        return 0
+    # Word 转换后“数值/要求”可横跨两个网格列，后面还有独立的备注列。
+    col = next((k for row in table.rows[:4] for k, cell in M.cells_by_grid(row).items()
+                if M.norm(cell.text) == "数值"), None)
+    spec = SpecDoc(spec_id="inline", param_rows=[param for _, param in entries])
+    filled = 0
+    for (index, param), response in zip(entries, fill_spec(spec, product).responses):
+        cell = M.cells_by_grid(table.rows[index]).get(col)
+        if cell is None or cell._tc is not M.distinct_cells(table.rows[index])[4]._tc:
+            remind(f"请核实「{param.name}」响应格的位置并填写")
+            continue
+        if cell.text.strip():
+            continue  # “—”明确不填，已有内容也不能覆盖。
+        # 仅采用产品库中可追溯的单项数值，复合要求的文字和数量不能变成投标人承诺。
+        key = response.matched_param
+        value = response.response
+        if (not product or not key or key not in param.name or product.params.get(key) != value
+                or value.strip().lower() in ("", "null", "-", "—", "/")):
+            value = todo(f"「{param.name}」的具体响应值")
+        if not cell._tc.xpath(M._CELL_PROTECTED) and M.set_cell_text(cell, value):
+            filled += 1
+        else:
+            remind(f"「{param.name}」响应格含原件内容，请核实后填写")
+    if filled and "既有验证" in head and "备注" in head:
+        remind("请逐项核实技术特性参数表的验证依据，在备注栏注明报告值或实测值")
+    return filled
+
+
 def respond_table(table: Table, product: Optional[Product], *,
                   preserve_columns: bool = False, following: Optional[list[str]] = None) -> int:
     """参数表：有"保证值/响应"列就填该列，否则追加"投标人响应"列。表头可多行、可横向合并（按网格列对齐）。返回填写行数。"""
     rows = _table_rows(table)
-    if not rows or len(rows[0]) < 2:
+    if not rows:
+        return 0
+    goods_count = _goods_response(table, rows, product, following)
+    if goods_count is not None:
+        return goods_count
+    if len(rows[0]) < 2:
         return 0
     header = " ".join(rows[0])
     # 工作进度表是实施时间安排，不是产品保证值表。

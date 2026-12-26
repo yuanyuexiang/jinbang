@@ -29,6 +29,7 @@ from .builder import (
     fill_blanks,
     iter_markdown,
     narrative_reference,
+    spec_label,
 )
 from .commercial import deviation
 from .cover import shared
@@ -37,7 +38,7 @@ from .evidence import insert_scans as _insert_scans
 from .financials import fill as _fill_financials
 from .financials import reports
 from .placeholders import todo
-from .techparams import TechParamResult, deviation_rows, fill_spec
+from .techparams import TechParamResult, deviation_rows, fill_spec, product_for_spec
 from .techparams import star_text as _star
 
 _ANY = re.compile(r"^[\s\S]+$")
@@ -381,7 +382,7 @@ def _fill_params(doc, ctx: GenContext, results: list[TechParamResult]):
         p = M.find_paragraph(doc, r"技术特性参数表|技术参数")
         last = p._p if p is not None else M.last_body_element(doc)
         for sd, r in specs:
-            last = M.insert_heading_after(doc, last, f"技术规范书 {sd.spec_id or sd.title}", level=2)._p
+            last = M.insert_heading_after(doc, last, f"技术规范书 {spec_label(ctx.pkg, sd)}", level=2)._p
             if sd.param_rows:
                 rows = [[str(i + 1), x["name"], x["unit"], x["req"], x["resp"]] for i, x in enumerate(_param_records(sd, r))]
                 last = M.insert_table_after(doc, last, _PARAM_HEADER, rows)._tbl
@@ -395,9 +396,9 @@ def _fill_params(doc, ctx: GenContext, results: list[TechParamResult]):
             t = tpl
             prev = tpl._tbl.getprevious()
             if prev is not None and len(specs) > 1:
-                M.insert_paragraph_after(doc, prev, f"技术规范书 {sd.spec_id or sd.title}", bold=True)
+                M.insert_paragraph_after(doc, prev, f"技术规范书 {spec_label(ctx.pkg, sd)}", bold=True)
         else:
-            last = M.insert_paragraph_after(doc, last, f"技术规范书 {sd.spec_id or sd.title}", bold=True)._p
+            last = M.insert_paragraph_after(doc, last, f"技术规范书 {spec_label(ctx.pkg, sd)}", bold=True)._p
             new = copy.deepcopy(pristine)
             last.addnext(new)
             t = Table(new, tpl._parent)
@@ -735,7 +736,9 @@ def build_technical(ctx: GenContext, master_path: str, out_path: str) -> tuple[b
     forms.letters(doc, ctx)
     forms.supplements(doc, ctx)
     M.fill_all(doc, _subs(ctx))
-    results = [] if ctx.pkg.uses_quote_spec else [fill_spec(sd, ctx.product) for sd in ctx.pkg.spec_docs]
+    results = [] if ctx.pkg.uses_quote_spec else [
+        fill_spec(sd, product_for_spec(ctx.pkg, sd, ctx.product)) for sd in ctx.pkg.spec_docs
+    ]
     _fill_deviation(doc, results, ctx)
     last = _fill_params(doc, ctx, results)
     dedicated = M.find_paragraph(doc, r"^\d+[.．、].*采购文件.*技术规范书.*其他应提交")

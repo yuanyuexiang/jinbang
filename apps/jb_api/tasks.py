@@ -268,7 +268,9 @@ def _run_generate(task_id: str, project_id: str, profile_name: str, pkg_index: i
                     "gap_details": res.gap_details,
                     "evidence_coverage": cp.bid_context.get('evidence_coverage', []),
                     "confirmations": [item.model_dump() for item in confirmation_items(d, res.docx_todos)],
-                    "tech_params": [{"spec_id": r.spec_id, "responses": [x.__dict__ for x in r.responses]} for r in res.tech_params]})
+                    "tech_params": [{"spec_id": r.spec_id, "source": os.path.basename(r.source),
+                                     "responses": [x.__dict__ for x in r.responses]}
+                                    for r in res.tech_params]})
 
 
 def run_generate(task_id: str, *args) -> None:

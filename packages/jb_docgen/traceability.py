@@ -16,7 +16,7 @@ from jb_parser import package_files
 from jb_parser.trm import TRM, PackageTRM
 from jb_store import projects as pm
 
-from . import material_checks, preparation, workflow
+from . import material_checks, preparation, purchase_review, workflow
 
 GROUPS = {'terms': '关键投标要求', 'qualification': '资格与证明', 'specification': '技术与服务要求',
           'scoring': '商务评分标准', 'submission': '提交要求', 'rejection': '否决情形', 'format': '规定格式'}
@@ -155,24 +155,26 @@ def _source(zip_path, mtime, size, package_json, source):
         files = package_files(zip_path, pkg, workdir=folder)
         if source == 'main':
             path = files.main_doc
+            original_name = ''
         elif source.startswith('spec:'):
             try:
                 index = int(source.split(':')[1])
                 if not 0 <= index < len(pkg.spec_docs):
                     raise ValueError('规范书不存在')
                 spec = pkg.spec_docs[index]
-                path = files.spec_docs.get(spec.spec_id or spec.source)
+                path = files.spec_docs.get(spec.source) or files.spec_docs.get(pkg.spec_key(spec))
+                original_name = Path(spec.source).name
             except (ValueError, IndexError) as exc:
                 raise ValueError('规范书不存在') from exc
         else:
             raise ValueError('不支持的原件类型')
         if not path:
             raise ValueError('本包原件缺失或无法唯一定位，请重新核对采购文件')
-        return {'filename': Path(path).name, 'blocks': read_blocks(path)}
+        return {'filename': original_name or Path(path).name, 'blocks': read_blocks(path)}
 
 
 def source_document(p, index, source):
-    trm = TRM.model_validate(p.trm_confirmed or p.trm or {})
+    trm, _ = purchase_review.review_models(p, include_draft=False)
     if not 0 <= index < len(trm.packages):
         raise ValueError('采购包不存在')
     stat = Path(p.zip_path).stat()

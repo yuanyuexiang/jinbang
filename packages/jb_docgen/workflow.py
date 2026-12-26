@@ -33,7 +33,7 @@ from sqlalchemy import select
 from . import pick_product
 from .export import export
 from .placeholders import PLAN_PREFIX, count_plans, scan_docx, scan_markers, strip_plans
-from .techparams import fill_spec
+from .techparams import fill_spec, product_for_spec
 from .workflow_status import WorkflowIssue, WorkflowState
 
 
@@ -396,7 +396,8 @@ def review_generation(s, p: Project, pkg_index: int, profile: str, out_dir: str)
     product = pick_product(cp, pkg, a.get("product_model") or None)
     rule_settings = settings(s)
     rep = review(Context(trm=trm, pkg=pkg, profile=cp,
-                         tech_params=[fill_spec(sd, product) for sd in pkg.spec_docs if not sd.reference_only],
+                         tech_params=[fill_spec(sd, product_for_spec(pkg, sd, product))
+                                      for sd in pkg.spec_docs if not sd.reference_only],
                          docx_todos=todos, doc_texts=texts, blank_tables=blank,
                          open_date=(p.open_time or trm.key_terms.bid_open_time
                                     or p.deadline or trm.key_terms.bid_deadline or "")[:10] or None),

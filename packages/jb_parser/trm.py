@@ -175,6 +175,12 @@ class PackageTRM(BaseModel):
     qualification: list[QualificationItem] = Field(default_factory=list)
     spec_docs: list[SpecDoc] = Field(default_factory=list)
 
+    def spec_key(self, spec: SpecDoc) -> str:
+        """同一规范编号下可能有不同产品分册，原件和响应稿均须独立寻址。"""
+        if spec.spec_id and sum(s.spec_id == spec.spec_id for s in self.spec_docs) == 1:
+            return spec.spec_id
+        return spec.source
+
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
         # 生成、选材和企业确认共用 TRM 指纹。无关的旧包保持原存储结构。

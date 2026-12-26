@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from jb_kb.models import Product
-from jb_parser.trm import SpecDoc, SpecParamRow
+from jb_parser.trm import PackageTRM, SpecDoc, SpecParamRow
 
 from .numeric import compare, parse_requirement
 from .placeholders import todo
@@ -35,6 +35,7 @@ class ParamResponse:
 class TechParamResult:
     spec_id: str
     responses: list[ParamResponse] = field(default_factory=list)
+    source: str = ""
 
     @property
     def deviations(self) -> list[ParamResponse]:
@@ -124,8 +125,17 @@ def _respond_compound(row: SpecParamRow, product: Product) -> Optional[ParamResp
                          "；".join(reasons), ",".join(keys))
 
 
+def product_for_spec(pkg: PackageTRM, spec: SpecDoc, product: Optional[Product]) -> Optional[Product]:
+    """同编号多产品分册不能共用包级产品的数值。只有名称唯一对应时才允许代填。"""
+    if not product or not spec.spec_id or pkg.spec_key(spec) == spec.spec_id:
+        return product
+    matches = [s for s in pkg.spec_docs if s.spec_id == spec.spec_id
+               and s.title and s.title == product.name.strip()]
+    return product if len(matches) == 1 and matches[0] == spec else None
+
+
 def fill_spec(spec: SpecDoc, product: Optional[Product]) -> TechParamResult:
-    res = TechParamResult(spec_id=spec.spec_id)
+    res = TechParamResult(spec_id=spec.spec_id, source=spec.source)
     for row in spec.param_rows:
         if product is None:
             res.responses.append(ParamResponse(row.row, row.name, row.required, row.star,

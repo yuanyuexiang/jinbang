@@ -38,7 +38,7 @@ def requirement_sources(trm: TRM, pkg: PackageTRM,
             sources[f"req-param-{i}-{row.row}"] = (
                 f"{spec.title} {'★' if row.star else ''}{row.name}：{row.required} {row.unit}"
             )
-        path = ((spec_paths or {}).get(spec.spec_id) or (spec_paths or {}).get(spec.source))
+        path = ((spec_paths or {}).get(spec.source) or (spec_paths or {}).get(pkg.spec_key(spec)))
         if not path:
             warnings.append(f"规范书《{spec.title or spec.spec_id}》原文未读取，仅使用已解析要求")
             continue

@@ -16,6 +16,7 @@ import OutputPreview from '../components/OutputPreview'
 import PreparationDecision from '../components/PreparationDecision'
 import ReviewPanel, { focusSection } from '../components/ReviewPanel'
 import { useWorkbenchEdits } from './useWorkbenchEdits'
+import { specLabels } from './trmReview'
 import './WorkbenchPage.css'
 
 const VERDICT: Record<string, string> = { satisfied: 'green', deviation: 'red', unknown: 'orange', missing: 'default' }
@@ -63,6 +64,7 @@ function Workbench() {
   const running = busy || (!!effectiveTaskId && !taskFinished(task?.status))
   const controls = workbenchControls(flow, profile, !!flowError)
   const { generation: gen, otherCompany, canReview, canExport } = controls
+  const parameterLabels = specLabels(gen?.tech_params ?? [])
   const action = flow && preparation ? preparationAction(project.confirmed, flow, preparation) : undefined
   const locked = running || selectionLocked || !!flowError || !flow || !!preparationError || preparationLoading
   const canGenerate = !locked && !dirty && !!profile && action?.kind === 'generate'
@@ -332,8 +334,8 @@ function Workbench() {
             </Space>
           ) },
           { key: 'p', label: '技术参数是否符合要求', children: (
-            <Tabs items={gen.tech_params.map((tp) => ({
-              key: tp.spec_id, label: `${tp.spec_id}（${tp.responses.length} 行）`,
+            <Tabs items={gen.tech_params.map((tp, i) => ({
+              key: `${tp.spec_id}:${i}`, label: `${parameterLabels[i]}（${tp.responses.length} 行）`,
               children: (
                 <Table size="small" scroll={{ x: 860 }} rowKey="row" pagination={{ pageSize: 20 }} dataSource={tp.responses}
                   columns={[

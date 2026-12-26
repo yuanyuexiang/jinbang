@@ -7,8 +7,10 @@ const source = readFileSync(new URL('../src/pages/trmReview.ts', import.meta.url
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
 })
-const { reviewIssues, reviewTarget, packageLabel, scoringSummary } =
-  await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const {
+  distinctLabels, packageLabel, packageOptions, preferredSpecSource, reviewIssues, reviewTarget,
+  scoringSummary, specContent, specLabels,
+} = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 
 const pkg = { sub_no: '标1', sub_name: '配件', pkg_no: '包1' }
 const trm = { batch_no: 'A', batch_name: '测试采购', packages: [pkg] }
@@ -62,6 +64,70 @@ test('后端缺少技术正文和其他未适配阻断不能被补录普通字�
   ]]
   assert.deepEqual(reviewIssues(trm, issues).packages[0].map(i => i.label), ['正文缺失', '另有缺项'])
   assert.equal(packageLabel({ sub_no: '', sub_name: '', pkg_no: '' }, 2), '第 3 条（包号待核对）')
+})
+
+test('已有附件但没有可响应正文时保留阻断，区分缺附件、转引和原件冲突', () => {
+  const issue = { code: 'spec_missing', field: 'spec_docs', blocking: true, message: '未识别到技术规范正文', action: '核对原件' }
+  const found = { ...issue, message: '已找到两份附件，未能读取正文', action: '请查看原件核实' }
+  const conflict = { ...issue, code: 'source_conflict', field: 'sources', message: '原件冲突' }
+  const doc = { param_rows: [], n_paragraphs: 3 }
+  const data = { ...trm, packages: [
+    { ...pkg, spec_docs: [doc] }, { ...pkg, spec_docs: [] },
+    { ...pkg, spec_docs: [doc, { ...doc, reference_only: true }] },
+  ] }
+  const [short, missing, reference] = reviewIssues(data, [
+    [found, conflict], [issue], [{ ...issue, message: '附件指向采购文件，请核实明细' }],
+  ]).packages
+  assert.equal(short.length, 2)
+  assert.equal(short[0].label, found.message)
+  assert.equal(short[0].action, found.action)
+  assert.equal(reviewTarget(short[0], 0).id, 'purchase-source-issues')
+  assert.equal(short[1].label, conflict.message)
+  assert.equal(missing[0].label, issue.message)
+  assert.equal(reference[0].label, '附件指向采购文件，请核实明细')
+  assert.deepEqual(reviewIssues(data, []).packages, [[], [], []])
+})
+
+test('同编号的不同规范按原文件名区分，保留预览下标，历史参数无文件名时用记录位置', () => {
+  const docs = [
+    { spec_id: 'S1', title: '技术规范', source: '原包/甲设备.doc' },
+    { spec_id: 'S2', title: '测试规范', source: '原包/测试规范.docx' },
+    { spec_id: 'S1', title: '技术规范', source: '原包\\乙设备.doc' },
+    { spec_id: 'S1', title: '技术规范', source: '原包/S1-丙设备.doc' },
+  ]
+  assert.deepEqual(specLabels(docs), ['S1 · 甲设备.doc', 'S2', 'S1 · 乙设备.doc', 'S1-丙设备.doc'])
+  assert.deepEqual(specLabels(docs, 'preview'), ['S1 · 甲设备.doc', '测试规范', 'S1 · 乙设备.doc', 'S1-丙设备.doc'])
+  assert.deepEqual(specLabels([{ spec_id: 'S1' }, { spec_id: 'S1' }]), ['第 1 条 · S1', '第 2 条 · S1'])
+})
+
+test('原件入口优先参数、正文和转引，保留原始下标，只有短附件时仍可核对', () => {
+  const short = { param_rows: [], n_paragraphs: 10 }
+  const reference = { ...short, reference_only: true, n_paragraphs: 12 }
+  const body = { ...short, n_paragraphs: 11 }
+  const params = { param_rows: [{ row: 1 }], n_paragraphs: 0 }
+  const docs = [short, reference, body, params]
+  assert.deepEqual(docs.map(specContent), ['unreadable', 'reference', 'body', 'parameters'])
+  assert.equal(specContent({ param_rows: [] }), 'unreadable')
+  assert.equal(preferredSpecSource(docs), 'spec:3')
+  assert.equal(preferredSpecSource(docs.slice(0, 3)), 'spec:2')
+  assert.equal(preferredSpecSource(docs.slice(0, 2)), 'spec:1')
+  assert.equal(preferredSpecSource([short]), 'spec:0')
+  assert.equal(preferredSpecSource([]), undefined)
+})
+
+test('同号包的下拉与页签可区分，回读只补标签，不更改原始选择或串用冲突分标', () => {
+  const legacy = Object.freeze({ sub_name: '', sub_no: '', pkg_no: '包1', project_name: '' })
+  const rows = [legacy, legacy]
+  const reviewed = [pkg, { ...pkg, sub_no: '标2', sub_name: '仪器' }]
+  assert.deepEqual(packageOptions(rows, reviewed), [
+    { value: 0, label: '标1 包1 · 配件' }, { value: 1, label: '标2 包1 · 仪器' },
+  ])
+  assert.deepEqual(distinctLabels([legacy, { ...legacy, pkg_no: '包2' }, legacy].map(packageLabel)),
+    ['第 1 条 · 包1', '包2', '第 3 条 · 包1'])
+  assert.deepEqual(packageOptions(rows).map(o => o.label), ['第 1 条 · 包1 · 名称待核对', '第 2 条 · 包1 · 名称待核对'])
+  assert.deepEqual(packageOptions(rows, [pkg]), packageOptions(rows))
+  assert.equal(packageOptions([{ ...legacy, sub_no: '标3' }], [pkg])[0].label, '标3 包1 · 名称待核对')
+  assert.equal(packageOptions([{ ...legacy, pkg_no: '包2' }], [pkg])[0].label, '包2 · 名称待核对')
 })
 
 test('两个包缺少同名字段，补齐一个后另一个仍定位到自己的输入框', () => {

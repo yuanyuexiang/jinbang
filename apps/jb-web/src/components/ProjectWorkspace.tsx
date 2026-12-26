@@ -5,6 +5,7 @@ import { CalendarOutlined, DownOutlined, UpOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Drawer, Select, Space, Spin, Typography } from 'antd'
 import { api, PreparationState, ProjectDetail, WorkflowState } from '../api'
 import ProjectDetailPage from '../pages/ProjectDetailPage'
+import { packageOptions } from '../pages/trmReview'
 import { useAuth } from '../auth'
 import { errorMessage } from '../uiLabels'
 import { nextProjectAction, packageIndex, projectReady, ProjectSelection, ProjectView, projectSteps, projectUrl } from '../projectNavigation'
@@ -95,6 +96,11 @@ function WorkspaceContent({ id }: { id: string }) {
   const route = pathname.replace(/\/$/, '').split('/').pop()
   const inWorkbench = route === 'workbench'
   const active = route === 'trm' ? 'trm' : inWorkbench ? params.get('view') === 'review' ? 'review' : 'prepare' : 'overview'
+  // 仅订阅核对页已读取的工作副本，切换步骤不额外触发原包解析。
+  const { data: reviewed } = useQuery({
+    queryKey: ['trm', id], queryFn: () => api.purchaseReview(id), enabled: false,
+    select: data => data.value.packages,
+  })
   // 文件检查会读取版本与文件内容，仅在办理文件时轮询，核对页使用项目已有记录。
   const workflow = useQuery({
     queryKey: ['workflow', id, profile, pkgIndex],
@@ -145,7 +151,7 @@ function WorkspaceContent({ id }: { id: string }) {
           disabled={selectionLocked} onChange={value.setProfile} options={profiles.map(p => ({ value: p.name, label: p.name }))} /></div>
         <div><label htmlFor="project-package">当前采购包</label><Select id="project-package" value={project.package_list.length ? pkgIndex : undefined}
           disabled={selectionLocked || !ready} onChange={value.setPkgIndex} placeholder="采购包尚未读取"
-          options={project.package_list.map((p, i) => ({ value: i, label: `${p.sub_no || ''} ${p.pkg_no || '第 ' + (i + 1) + ' 包'} · ${p.project_name || p.sub_name || '名称待核对'}`.trim() }))} /></div>
+          options={packageOptions(project.package_list, active === 'trm' ? reviewed : undefined)} /></div>
       </div>
       {active !== 'overview' && <div id="project-bid-schedule" hidden={!scheduleOpen}>
         {scheduleOpen && <BidSchedule project={project} />}

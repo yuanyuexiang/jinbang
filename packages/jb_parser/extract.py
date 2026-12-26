@@ -156,6 +156,44 @@ def spec_reference_text(doc) -> str:
     return ""
 
 
+def _logical_values(row) -> list[str]:
+    # Word 转换后同一单元格可能横跨多个网格列。空白响应列仍然占位。
+    return [cell.text.strip() for cell in {c._tc: c for c in row.cells}.values()]
+
+
+def goods_parameter_rows(table) -> list[tuple[int, SpecParamRow]]:
+    """技术特性参数表。按合并后的逻辑列读取，保留原表行号供逐条响应回填。"""
+    def compact(text):
+        return re.sub(r"\s+", "", text)
+
+    heading = ""
+    for index in range(min(len(table.rows), 6)):
+        cells = [compact(v) for v in _logical_values(table.rows[index])]
+        if (cells[:5] == ["序号", "参数名称", "单位", "数值/要求", "数值"]
+                and "项目货物需求" in heading and "投标人响应" in heading):
+            break
+        heading += "".join(cells)
+    else:
+        return []
+
+    items = []
+    starred_groups = set()
+    for pos, row in enumerate(table.rows[index + 1:], index + 1):
+        cells = _logical_values(row)
+        if len(cells) < 5 or not re.fullmatch(r"\d+(?:\.\d+)*", cells[0]):
+            continue
+        number, name, unit, required = cells[:4]
+        marked = bool(re.search(r"★|[（(][*＊][）)]", compact(name))) or required.startswith("★")
+        if not name or compact(required) in ("", "-", "—", "/"):
+            if name and marked:
+                starred_groups.add(number)
+            continue
+        star = marked or any(number.startswith(group + ".") for group in starred_groups)
+        items.append((pos, SpecParamRow(row=len(items) + 1, name=name, unit=unit,
+                                        required=required, star=star)))
+    return items
+
+
 def extract_spec(path: str, relpath: str) -> Optional[SpecDoc]:
     try:
         doc = docx_utils.load(path)
@@ -176,6 +214,16 @@ def extract_spec(path: str, relpath: str) -> Optional[SpecDoc]:
     sd = SpecDoc(spec_id=spec_id, title=title, source=relpath,
                  structured=spec_id.startswith("9999"),
                  n_paragraphs=sum(1 for p in doc.paragraphs if p.text.strip()))
+    if not rows:
+        for table in doc.tables:
+            for pos, item in goods_parameter_rows(table):
+                # “—”表示无需逐项填写；原文仍保留这些要求，不产生响应待办。
+                if _logical_values(table.rows[pos])[4]:
+                    continue
+                item.row = len(sd.param_rows) + 1
+                sd.param_rows.append(item)
+        if sd.param_rows:
+            sd.title = os.path.splitext(os.path.basename(relpath))[0]
     if rows:
         for i, r in enumerate(rows[1:], start=1):
             cells = [c for c in r if c]
@@ -220,6 +268,7 @@ def extract_goods_list(path: str) -> list[Material]:
     head_idx = _detect_header(ws, ["分标编号", "物资描述", "包名称", "数量"])
     out: list[Material] = []
     if head_idx is None:
+        wb.close()
         return out
     header: list[str] = []
     for idx, row in enumerate(ws.iter_rows(values_only=True)):
@@ -236,7 +285,8 @@ def extract_goods_list(path: str) -> list[Material]:
             unit=rec.get("单位", ""), qty=rec.get("数量", ""),
             deliver_date=rec.get("最后一批交货日期", rec.get("交货时间", "")),
             deliver_place=rec.get("交货地点", ""),
-            spec_id=rec.get("技术规范书ID", rec.get("技术规范书Id", ""))))
+            spec_id=(rec.get("技术规范书ID") or rec.get("技术规范书Id")
+                     or rec.get("技术规范编码", ""))))
     wb.close()
     return out
 

@@ -1,4 +1,4 @@
-import type { PackageTRM, PurchaseIssue, TRM } from '../api'
+import type { PackageTRM, ProjectDetail, PurchaseIssue, SpecDoc, TRM } from '../api'
 
 const requiredFields = {
   batch_no: '采购编号', batch_name: '批次名称', pkg_no: '包号', sub_name: '分标名称',
@@ -12,6 +12,21 @@ export type ReviewIssue =
 
 function missing(field: RequiredField, value?: string): ReviewIssue[] {
   return value?.trim() ? [] : [{ kind: 'field', field, label: requiredFields[field] }]
+}
+
+/** 与生成前检查的文档判据一致，只影响展示和原件定位，是否阻断仍由服务端决定。 */
+export function specContent(doc: SpecDoc & { n_paragraphs?: number }) {
+  if (doc.reference_only) return 'reference'
+  if (doc.param_rows.length) return 'parameters'
+  return (doc.n_paragraphs ?? 0) > 10 ? 'body' : 'unreadable'
+}
+
+export function preferredSpecSource(docs: SpecDoc[] = []) {
+  const kinds = docs.map(specContent)
+  for (const kind of ['parameters', 'body', 'reference', 'unreadable'] as const) {
+    const index = kinds.indexOf(kind)
+    if (index >= 0) return `spec:${index}`
+  }
 }
 
 /** 批次缺项只列一次。编辑中的必填值和明细选择实时更新，其余阻断保留服务端判定。 */
@@ -36,6 +51,46 @@ export function reviewIssues(trm: TRM, issues: PurchaseIssue[][]) {
 export function packageLabel(pkg: PackageTRM, index: number) {
   return [pkg.sub_no, pkg.sub_name, pkg.pkg_no].map(s => s?.trim()).filter(Boolean).join(' ')
     || `第 ${index + 1} 条（包号待核对）`
+}
+
+function labelCounts(labels: string[]) {
+  const counts = new Map<string, number>()
+  for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1)
+  return counts
+}
+
+/** 不同原件仍然重名时，按记录位置区分，不编造编号。 */
+export function distinctLabels(labels: string[]) {
+  const counts = labelCounts(labels)
+  return labels.map((label, i) => counts.get(label) === 1 ? label : `第 ${i + 1} 条 · ${label}`)
+}
+
+/** 同一规范编号可能对应多份正文。保留原序，预览仍按原件下标定位。 */
+export function specLabels(docs: { spec_id: string; title?: string; source?: string }[], mode: 'list' | 'preview' = 'list') {
+  const counts = labelCounts(docs.map(doc => doc.spec_id))
+  return distinctLabels(docs.map(({ spec_id, title, source }) => {
+    const filename = source?.split(/[\\/]/).pop()
+    if (filename && counts.get(spec_id) !== 1) {
+      return !spec_id || filename.includes(spec_id) ? filename : `${spec_id} · ${filename}`
+    }
+    return (mode === 'preview' && title) || spec_id || title || filename || '技术规范书'
+  }))
+}
+
+/** 核对页可以只读恢复原件上的分标。仅补齐显示文字，选择仍按项目详情的原始下标。 */
+export function packageOptions(rows: ProjectDetail['package_list'], reviewed?: PackageTRM[]) {
+  const labels = rows.map((row, i) => {
+    const pkg = reviewed?.length === rows.length ? reviewed[i] : undefined
+    const match = pkg && pkg.pkg_no === row.pkg_no && (!row.sub_no || pkg.sub_no === row.sub_no)
+      && (!row.sub_name || pkg.sub_name === row.sub_name) ? pkg : undefined
+    const subNo = row.sub_no || match?.sub_no
+    const subName = row.sub_name || match?.sub_name
+    const number = [subNo, row.pkg_no || `第 ${i + 1} 包`].filter(Boolean).join(' ')
+    const title = match && subName && row.project_name && subName !== row.project_name
+      ? `${subName} · ${row.project_name}` : row.project_name || subName || '名称待核对'
+    return `${number} · ${title}`
+  })
+  return distinctLabels(labels).map((label, value) => ({ value, label }))
 }
 
 export function scoringSummary(score: PackageTRM['scoring_ref']) {

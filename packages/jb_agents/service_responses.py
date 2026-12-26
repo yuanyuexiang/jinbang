@@ -18,7 +18,7 @@ def draft_service_responses(pkg, paths, facts, llm, draft: Draft, on_progress=No
     for spec_index, spec in enumerate(pkg.spec_docs):
         if spec.reference_only:
             continue
-        path = paths.get(spec.spec_id) or paths.get(spec.source)
+        path = paths.get(spec.source) or paths.get(pkg.spec_key(spec))
         if not path:
             continue
         try:
@@ -91,4 +91,4 @@ def draft_service_responses(pkg, paths, facts, llm, draft: Draft, on_progress=No
                 draft.source_registry.update({key: sources[key] for key in _SRC.findall(checked)
                                               if key in sources})
         if responses:
-            draft.response_plans[spec.spec_id or spec.source] = responses
+            draft.response_plans[pkg.spec_key(spec)] = responses

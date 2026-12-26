@@ -22,3 +22,22 @@ def test_goods_identity_does_not_guess_or_overwrite_conflicts():
     assert not pkg.sub_name
     apply_goods_identity(pkg, '通信监控系统.xlsx', '182635')
     assert not pkg.sub_name
+
+
+def test_plan_number_can_differ_from_public_gk_number_only_for_matching_filename():
+    source = "货物清单_1234-GK567_测试通信设备20261110_100809_987.xlsx"
+    code = "654321-1234567-0001"
+    pkg = PackageTRM(pkg_no="包1", materials=[Material(pkg="包1", sub_no=code)])
+    apply_goods_identity(pkg, source, "1234-GK999")
+    assert not pkg.sub_name
+    apply_goods_identity(pkg, source.replace("测试", "分标021测试"), "1234-GK567")
+    assert not pkg.sub_name
+    apply_goods_identity(pkg, source, "1234-GK567")
+    assert (pkg.sub_name, pkg.sub_no) == ("测试通信设备", code)
+
+
+def test_plan_number_does_not_overwrite_local_subdivision():
+    pkg = PackageTRM(pkg_no="包1", materials=[Material(pkg="包1", sub_no="654321-1234567-0001")])
+    apply_goods_identity(pkg, "货物清单_W-2026-TEST-Z03_分标012设备20261110_100809_987.xlsx",
+                         "W-2026-TEST-Z03")
+    assert not pkg.sub_no and not pkg.sub_name

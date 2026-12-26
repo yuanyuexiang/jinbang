@@ -244,7 +244,7 @@ export interface GenResult {
   evidence_coverage?: string[]
   confirmations?: { category: string; location: string; message: string; action: string; occurrences?: number; locations?: string[] }[]
   todos: Record<string, string[]>; files: string[]; draft_markdown: string
-  tech_params: { spec_id: string; responses: { row: number; name: string; required: string; star: boolean; response: string; verdict: string; reason: string }[] }[]
+  tech_params: { spec_id: string; source?: string; responses: { row: number; name: string; required: string; star: boolean; response: string; verdict: string; reason: string }[] }[]
 }
 
 // ---- 系统设置 ----

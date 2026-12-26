@@ -2,8 +2,10 @@ FROM python:3.11-slim
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-# poppler-utils：扫描件 PDF 转页图（jb_docgen.scans）
-RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-chi-sim && rm -rf /var/lib/apt/lists/*
+# 扫描件 OCR、RAR 规范只读解包和 Word 97 规范转换。API 原文预览与 worker 共用。
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    poppler-utils tesseract-ocr tesseract-ocr-chi-sim libarchive-tools libreoffice-writer-nogui \
+    && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml .
 COPY packages/ packages/
 COPY apps/jb_api/ apps/jb_api/

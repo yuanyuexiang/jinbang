@@ -48,6 +48,11 @@ uvicorn jb_api.main:app --reload --port 8000  # 后端（无 CELERY_BROKER_URL �
 cd apps/jb-web && npm install && npm run dev  # 前端（localhost:5173）
 ```
 
+解析技术规范中的 RAR 及旧版 Word 文档时，运行环境需要 `bsdtar` 和 `soffice`。
+API 和 worker 镜像已包含这两项。Debian 可安装 `libarchive-tools libreoffice-writer-nogui`。
+缺少工具、文件损坏或同包分册不完整时，相关采购包会提示核对并保留生成限制。
+同编号分册通过 `PackageTRM.spec_key(spec)` 定位。只有该编号唯一时才按编号检索。
+
 命名约定：Python 包用 snake_case（`jb_api`、`jb_parser`），npm 工程用 kebab-case（`jb-web`）——
 分别遵循各生态惯例，属有意为之。
 

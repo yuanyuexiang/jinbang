@@ -23,12 +23,18 @@ from .commercial import deviation
 from .evidence import certificates_for, general_certificates, insert_credit, insert_scans
 from .placeholders import todo
 from .quote_response import append_quote_response
-from .techparams import TechParamResult, deviation_rows, fill_spec
+from .techparams import TechParamResult, deviation_rows, fill_spec, product_for_spec
 from .techparams import star_text as _star
 
 
+def spec_label(pkg, sd) -> str:
+    if sd.spec_id and pkg.spec_key(sd) == sd.spec_id:
+        return sd.spec_id
+    return f"{sd.spec_id} {sd.title or os.path.basename(sd.source)}".strip()
+
+
 def narrative_reference(ctx, sd) -> str:
-    if ctx.spec_paths.get(sd.spec_id) or ctx.spec_paths.get(sd.source):
+    if ctx.spec_paths.get(sd.source) or ctx.spec_paths.get(ctx.pkg.spec_key(sd)):
         return f"规范书 {sd.spec_id} 为叙述式规范，逐项响应见后附原文响应章节。"
     return todo(f"规范书 {sd.spec_id} 逐项响应（缺少规范书原件）")
 
@@ -38,7 +44,8 @@ def append_spec_responses(doc, anchor_el, ctx, section_level: int = 1,
     """在锚点后追加"技术规范书逐条响应"章节（母版/自建版式共用）。返回新锚点。"""
     from . import master as M
     from .spec_response import append_spec
-    paths = [(sd, ctx.spec_paths.get(sd.spec_id) or ctx.spec_paths.get(sd.source)) for sd in ctx.pkg.spec_docs]
+    paths = [(sd, ctx.spec_paths.get(sd.source) or ctx.spec_paths.get(ctx.pkg.spec_key(sd)))
+             for sd in ctx.pkg.spec_docs]
     paths = [(sd, p) for sd, p in paths if p and not sd.reference_only]
     if not paths:
         return anchor_el
@@ -47,8 +54,9 @@ def append_spec_responses(doc, anchor_el, ctx, section_level: int = 1,
     for sd, path in paths:
         try:
             last, n, skipped = append_spec(
-                doc, last, path, ctx.product, f"技术规范书 {sd.spec_id or ''} {sd.title}".strip(),
-                plans=ctx.response_plans.get(sd.spec_id or sd.source),
+                doc, last, path, product_for_spec(ctx.pkg, sd, ctx.product),
+                f"技术规范书 {sd.spec_id or ''} {sd.title}".strip(),
+                plans=ctx.response_plans.get(ctx.pkg.spec_key(sd)),
                 preserve_columns=preserve_columns,
                 heading_level=min(section_level + (1 if include_heading else 0), 4),
                 service_mode=not ctx.pkg.materials and any(word in ctx.pkg.sub_name for word in
@@ -343,7 +351,7 @@ def build_technical(ctx: GenContext, out_path: str) -> tuple[str, list[TechParam
     all_dev: list[dict] = []
     specs = [sd for sd in p.spec_docs if not sd.reference_only]
     for sd in specs:
-        r = fill_spec(sd, ctx.product)
+        r = fill_spec(sd, product_for_spec(p, sd, ctx.product))
         results.append(r)
         all_dev += deviation_rows(r)
     if all_dev:
@@ -375,7 +383,7 @@ def build_technical(ctx: GenContext, out_path: str) -> tuple[str, list[TechParam
     if p.uses_quote_spec:
         append_quote_response(d, d.paragraphs[-1]._p, ctx)
     for sd, r in zip(specs, results):
-        _h(d, f"技术规范书 {sd.spec_id or sd.title}", 2)
+        _h(d, f"技术规范书 {spec_label(p, sd)}", 2)
         if not sd.structured:
             _p(d, "（非结构化技术规范：以下为逐项响应，另以附件形式上传）")
         if sd.param_rows:
