@@ -20,6 +20,16 @@ ACTIVE_TASK_STATUSES = ("queued", "running")
 DOCUMENT_TASKS = ("parse", "generate")
 
 
+def lock_for_document_task(s: Session, project_id: str) -> Optional[Project]:
+    """创建生成或重解析任务的第一步，检查活动任务和预留版本在同一个写事务中完成。"""
+    if s.get_bind().dialect.name == "sqlite":
+        # SQLite 忽略 FOR UPDATE。先取得写锁，避免两个页面同时通过活动任务检查。
+        connection = s.connection()
+        if not connection.connection.driver_connection.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+    return s.scalar(select(Project).where(Project.id == project_id).with_for_update())
+
+
 def active_task_id(s: Session, project_id: str, kinds: tuple[str, ...] = ()) -> Optional[str]:
     """项目内互斥任务。未限定类型时包括资料建议（重新解析需要等待全部任务）。"""
     query = select(Task.id).where(Task.project_id == project_id, Task.status.in_(ACTIVE_TASK_STATUSES))

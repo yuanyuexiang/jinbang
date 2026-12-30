@@ -171,10 +171,14 @@ def artifacts(p: Project) -> dict:
     return (p.results or {}).get("artifacts", {})
 
 
+def latest_artifact(versions: dict, pkg_index: int) -> Optional[dict]:
+    matches = [a for a in versions.values() if a["pkg_index"] == pkg_index]
+    return max(matches, key=lambda a: a["created_at"], default=None)
+
+
 def latest(p: Project, pkg_index: int, profile: str = "") -> Optional[dict]:
     """先取本包最新版本，再核对企业。不能回退到该企业已被替代的旧版。"""
-    matches = [a for a in artifacts(p).values() if a["pkg_index"] == pkg_index]
-    current = max(matches, key=lambda a: a["created_at"], default=None)
+    current = latest_artifact(artifacts(p), pkg_index)
     if profile and current and current["profile"] != profile:
         return None
     return current

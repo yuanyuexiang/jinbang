@@ -1,10 +1,13 @@
 import { useRef, useState, type DragEvent } from 'react'
-import { Button, Pagination, Tooltip, message } from 'antd'
+import { Button, Pagination, Progress, Tooltip, message } from 'antd'
 import { ArrowDownOutlined, ArrowUpOutlined, HolderOutlined } from '@ant-design/icons'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../auth'
-import { projectStageLabel } from '../uiLabels'
-import { lanes, moveCard, rowStatus, type DashboardRow } from './model'
+import { documentTaskAction, documentTaskPercent, documentTaskUrl } from '../documentTaskModel'
+import { useDocumentTasks } from '../documentTasks'
+import { taskActive } from '../projectNavigation'
+import { projectStageLabel, taskMessageLabel } from '../uiLabels'
+import { generationStatus, lanes, moveCard, rowStatus, type DashboardRow } from './model'
 import { Assignee, PackageList, ProjectActions } from './ProjectActions'
 import { mergeLaneOrder, previewOffsets } from './boardOrder'
 import { projectPage, projectPageSizes } from './projectPagination'
@@ -33,6 +36,23 @@ function Name({ row }: {row: DashboardRow}) {
 }
 
 function Status({ row }: {row: DashboardRow}) {
+  const { markRead, error } = useDocumentTasks()
+  const task = row.documentTask
+  const context = [task?.package_label, task?.profile].filter(Boolean).join(' · ')
+  if (task && taskActive(task.status)) {
+    const stage = error ? '正在重新连接，显示上次进度' : taskMessageLabel(task.message)
+    const description = [context, stage].filter(Boolean).join(' · ')
+    return <div className="jb-row-status">
+      <Link to={documentTaskUrl(task)} className="jb-status is-1" title={description}>
+        {generationStatus(task)}
+      </Link>
+      <small title={description}>
+        <Progress className="jb-row-progress" percent={documentTaskPercent(task)} showInfo={false}
+          size="small" status={error ? 'normal' : 'active'} aria-label="草稿生成进度" />
+        {error ? stage : description}
+      </small>
+    </div>
+  }
   const p = row.project
   const reason = [row.target?.label, row.reason].filter(Boolean).join(' · ')
   const active = !p.outcome
@@ -42,7 +62,12 @@ function Status({ row }: {row: DashboardRow}) {
         {rowStatus(row)}
       </span>
     </Tooltip>
-    <small title={reason}>{active ? reason : `历史进度 · ${projectStageLabel(p.stage) || p.stage_cn}`}</small>
+    <small title={reason}>{active ? reason : `历史进度 · ${projectStageLabel(p.stage) || p.stage_cn}`}
+      {task && <Link to={documentTaskUrl(task)} className="jb-row-result" data-status={task.status}
+        onClick={() => markRead([task.id])} title={context}>
+        <span>{generationStatus(task)}</span> {documentTaskAction(task)}{context && ' · ' + context}
+      </Link>}
+    </small>
   </div>
 }
 

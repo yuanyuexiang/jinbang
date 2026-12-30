@@ -405,6 +405,117 @@ def test_generation_waits_for_running_reparse(bid):
     assert '解析' in response.json()['detail']
 
 
+def test_concurrent_generation_submits_only_one_task_per_project(bid, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    monkeypatch.setattr("jb_api.tasks.submit_generate", lambda *args: "inprocess")
+    start = Barrier(2)
+
+    def submit(index):
+        start.wait(timeout=5)
+        return bid["client"].post(bid["url"] + "/generate", params={
+            "profile": "测试企业", "pkg_index": index, "allow_incomplete": True,
+        }).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(submit, [0, 1])) == [202, 409]
+    assert len(bid["client"].get("/api/tasks").json()["tasks"]) == 1
+
+
+def test_generation_tasks_remember_selected_package_while_queued(bid, monkeypatch):
+    client = bid["client"]
+    monkeypatch.setattr("jb_api.tasks.submit_generate", lambda *args: "celery")
+    params = {"profile": "测试企业", "pkg_index": 1, "allow_incomplete": True}
+    result = client.post(bid["url"] + "/generate", params=params)
+    assert result.status_code == 202, result.text
+    task_id = result.json()["task_id"]
+    assert client.post(bid["url"] + "/generate", params=params).status_code == 409
+    response = client.get("/api/tasks")
+    assert response.status_code == 200, response.text
+    task, = response.json()["tasks"]
+    assert task["id"] == task_id and task["status"] == "queued" and task["mine"]
+    assert task["project_id"] == bid["id"] and task["project_name"] == "合成.zip"
+    assert task["profile"] == "测试企业" and task["pkg_index"] == 1 and task["package_label"] == "B 包1"
+    assert task["generation_mode"] == "incomplete_draft" and task["version"] == 1
+    assert task["created_at"].endswith("+00:00") and task["updated_at"].endswith("+00:00")
+    assert "result" not in task and "preparation_snapshot" not in response.text
+    with session() as s:
+        t = s.get(Task, task_id)
+        t.status, t.progress, t.message = "running", 0.65, "正在生成技术文件"
+    pending, = client.get("/api/tasks").json()["tasks"]
+    assert pending["progress"] == 0.65 and pending["message"] == "正在生成技术文件"
+    with session() as s:
+        t = s.get(Task, task_id)
+        t.status, t.message = "failed", "生成失败: connection to https://internal.example.com refused"
+    failed, = client.get("/api/tasks").json()["tasks"]
+    assert failed["status"] == "failed" and failed["pkg_index"] == 1
+    assert "连接失败" in failed["message"] and "internal" not in failed["message"]
+
+
+def test_generation_tasks_latest_for_each_package_and_legacy_artifacts(bid):
+    client = bid["client"]
+    generate(bid, 1)
+    generate(bid, 0)
+    with session() as s:
+        p = s.get(Project, bid["id"])
+        for tid in p.results["artifacts"]:
+            s.get(Task, tid).result = {"draft_markdown": "不展示正文和文件名"}
+    response = client.get("/api/tasks")
+    assert "不展示正文" not in response.text and ".docx" not in response.text
+    assert {t["pkg_index"] for t in response.json()["tasks"] if t["is_latest"]} == {0, 1}
+    client.put("/api/profiles/另一企业", json={"name": "另一企业"})
+    params = {"profile": "另一企业", "pkg_index": 1}
+    result = client.post(bid["url"] + "/generate", params=params)
+    assert result.status_code == 202
+    tid = result.json()["task_id"]
+    with session() as s:
+        s.get(Task, tid).actor = "other"
+    tasks = client.get("/api/tasks").json()["tasks"]
+    assert len(tasks) == 2 and all(t["profile"] == "测试企业" for t in tasks)
+    assert {t["pkg_index"]: t["is_latest"] for t in tasks} == {0: True, 1: False}
+
+
+def test_generation_dispatch_failure_releases_lock_and_ignores_late_delivery(bid, monkeypatch):
+    from types import SimpleNamespace
+
+    from jb_api import tasks
+
+    def failed_to_dispatch(*args):
+        raise ConnectionError("broker unavailable")
+
+    client = bid["client"]
+    with monkeypatch.context() as patch:
+        patch.setattr(tasks, "celery_app", object())
+        patch.setattr(tasks, "run_generate_celery", SimpleNamespace(delay=failed_to_dispatch), raising=False)
+        result = client.post(bid["url"] + "/generate", params={"profile": "测试企业"})
+    tid = result.json()["task_id"]
+    failed, = client.get("/api/tasks").json()["tasks"]
+    assert failed["id"] == tid and failed["status"] == "failed" and "重试" in failed["message"]
+    assert state(bid)["active_task_id"] is None
+    tasks.run_generate(tid, bid["id"], "测试企业", 0, False)
+    assert client.get(f"/api/tasks/{tid}").json()["status"] == "failed"
+    assert "_V002_" in generate(bid)
+
+
+def test_generation_task_visibility_and_history_limit(bid):
+    client = bid["client"]
+    assert client.get("/api/tasks").json() == {"tasks": []}
+    with session() as s:
+        s.add(Task(project_id=bid["id"], kind="parse", status="running", actor="admin"))
+        s.add(Task(project_id=bid["id"], kind="generate", status="running", actor="other"))
+        for i in range(23):
+            s.add(Task(project_id=bid["id"], kind="generate", status="failed", actor="admin",
+                       result={"version": i + 1}, message="生成前检查未通过"))
+            s.flush()
+    active, *history = client.get("/api/tasks").json()["tasks"]
+    assert active["kind"] == "generate" and not active["mine"]
+    assert active["profile"] is None and active["pkg_index"] is None
+    assert [t["version"] for t in history] == list(range(23, 3, -1))
+    client.headers.pop("Authorization")
+    assert client.get("/api/tasks").status_code == 401
+
+
 def test_preparation_gate_and_explicit_draft_do_not_bypass_export(bid):
     from jb_parser.trm import FormatBlock
     with session() as s:

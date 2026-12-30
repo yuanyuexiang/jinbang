@@ -9,7 +9,7 @@ function moduleUrl(path) {
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
   })
-  const code = outputText.replace(/from ['"]\.\.\/(deadline|projectNavigation)['"]/g,
+  const code = outputText.replace(/from ['"](?:\.\.\/|\.\/)(deadline|projectNavigation|documentTaskModel)['"]/g,
     (_, dep) => `from '${moduleUrl(dep)}'`)
   return `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
 }
@@ -32,6 +32,42 @@ function row(fields, packages = [], error = null) {
   const project = { ...base, ...fields }
   return dashboardRow(project, { project_id: project.id, packages, error }, now)
 }
+
+test('同项目多包等待时，进度入口按实际生成任务定位企业和采购包', () => {
+  const packages = [pkg(0, '甲', 'wait', 'task_active', 'layout_issue'), pkg(1, '旧企业', 'wait', 'task_active')]
+  const task = { id: 'g2', project_id: base.id, status: 'running', progress: 0.655, pkg_index: 1, profile: '新公司 + 乙' }
+  const item = dashboardRow(base, { packages }, now, task)
+  assert.equal(item.action, '查看进度')
+  assert.equal(item.reason, '草稿生成中 66%')
+  assert.equal(item.target.profile, task.profile)
+  assert.equal(packages[1].profile, '旧企业')
+  assert.deepEqual(Object.fromEntries(new URL(item.url, 'https://example.test').searchParams),
+    { pkg: '1', profile: task.profile, view: 'generate', genTask: task.id })
+  assert.equal(dashboardRow(base, undefined, now, task).url, item.url)
+  assert.equal(searchRows([item], '新公司')[0].url, item.url)
+  assert.equal(searchRows([item], '包1')[0].url, item.url)
+  assert.equal(searchRows([item], '旧企业').length, 0)
+  assert.equal(packageStep(base.id, packages[1], task).url, item.url)
+  for (const targeted of [searchRows([item], '标1')[0], filterRows([item], 'risk')[0]]) {
+    assert.equal(targeted.action, '查看本包')
+    assert.match(targeted.url, /pkg=0&view=prepare/)
+    assert.equal(targeted.documentTask.id, task.id)
+  }
+  assert.equal(packageStep(base.id, packages[1]).url, '/projects/p1/files')
+})
+
+test('最近生成结果保留下一步业务操作，旧草稿不再作为当前文件展示', () => {
+  const state = { packages: [pkg(0, '甲', 'export')] }
+  const task = { id: 'g0', project_id: base.id, status: 'done', pkg_index: 0, profile: '甲', is_latest: true }
+  const fresh = dashboardRow(base, state, now, task)
+  assert.equal(fresh.action, '查看并导出')
+  assert.equal(fresh.documentTask, task)
+  assert.equal(dashboardRow(base, state, now, { ...task, is_latest: false }).documentTask, undefined)
+  assert.equal(dashboardRow({ ...base, outcome: 'won' }, state, now, task).documentTask, undefined)
+  const failed = dashboardRow(base, state, now, { ...task, status: 'failed', is_latest: false })
+  assert.equal(failed.action, '查看并导出')
+  assert.equal(failed.documentTask.status, 'failed')
+})
 
 test('临期按实际截止时刻排序，已递交仍可跟进但不再列入制标待办', () => {
   const due = deadline => row({ deadline, days_left: 0 }, [pkg(0, null, 'prepare', 'not_generated')])

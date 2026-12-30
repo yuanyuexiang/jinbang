@@ -73,6 +73,24 @@ export interface Task {
   id: string; project_id: string; kind: string; status: string; progress: number
   message: string; result: Record<string, unknown> | null
 }
+export interface DocumentTask {
+  id: string
+  project_id: string
+  project_name: string
+  profile: string | null
+  pkg_index: number | null
+  package_label: string | null
+  kind: 'generate'
+  generation_mode: string | null
+  version: number | null
+  status: 'queued' | 'running' | 'done' | 'failed'
+  progress: number
+  message: string
+  created_at: string
+  updated_at: string
+  mine: boolean
+  is_latest: boolean
+}
 export type PurchaseIssue = { category: string; message: string; code?: string; field?: string; blocking: boolean; action: string }
 export interface KeyTerms {
   response_deadline?: string; registration_deadline?: string; bid_deadline?: string | null
@@ -383,6 +401,7 @@ export const api = {
     return req<{ id: string; task_id: string; mode: string }>('/api/projects', { method: 'POST', body: form })
   },
   task: (id: string) => req<Task>(`/api/tasks/${id}`),
+  documentTasks: (signal?: AbortSignal) => req<{ tasks: DocumentTask[] }>('/api/tasks', { signal }),
   trm: (id: string, confirmed = false) => req<TRM>(`/api/projects/${id}/trm?confirmed=${confirmed}`),
   confirmTrm: (id: string, trm: TRM, revision: string, draft: boolean) => req<{ ok: boolean; revision: string }>(`/api/projects/${id}/trm?revision=${revision}&draft=${draft}`, json(trm)),
   profiles: () => req<ProfileSummary[]>('/api/profiles'),

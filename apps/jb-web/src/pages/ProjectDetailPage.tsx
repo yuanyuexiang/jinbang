@@ -5,6 +5,9 @@ import { Alert, Button, Card, Col, Descriptions, Input, Popconfirm, Row, Select,
 import { api, fmtUtc, ProjectEvent } from '../api'
 import { errorMessage, reviewLevelLabel, taskKindLabel, taskMessageLabel } from '../uiLabels'
 import { packageAction, projectReady, taskActive } from '../projectNavigation'
+import { useDocumentTasks } from '../documentTasks'
+import { documentTaskAction, documentTaskUrl } from '../documentTaskModel'
+import { generationStatus } from '../dashboard/model'
 import { OUTCOME_COLOR } from '../deadline'
 import BidSchedule, { DeadlineBadge } from '../components/BidSchedule'
 import { useProjectWorkspace } from '../components/ProjectWorkspace'
@@ -28,6 +31,7 @@ export default function ProjectDetailPage({ onNavigate }: { onNavigate?: () => v
   const nav = useNavigate()
   const dashboard = useDashboardReturn()
   const { href, profile, profilesLoading } = useProjectWorkspace()
+  const { tasks, unread, markRead } = useDocumentTasks()
   const qc = useQueryClient()
   const { data: p, isLoading } = useQuery({ queryKey: ['project-detail', id], queryFn: () => api.projectDetail(id), refetchInterval: (q) => (q.state.data?.tasks ?? []).some((t) => taskActive(t.status)) ? 3000 : false })
   const [deadline, setDeadline] = useState('')
@@ -53,11 +57,25 @@ export default function ProjectDetailPage({ onNavigate }: { onNavigate?: () => v
   if (isLoading || !p) return <Spin />
 
   const ready = projectReady(p)
+  const latest = tasks.find(task => task.project_id === id)
+  const generating = latest && taskActive(latest.status) ? latest : undefined
+  const result = latest && unread.includes(latest) && (latest.status === 'failed' || latest.is_latest) ? latest : undefined
+  const task = generating || result
+  function openTask() {
+    if (!task) return
+    if (result) markRead([task.id])
+    onNavigate?.()
+    nav(documentTaskUrl(task))
+  }
   const r = p.results
   const timeDirty = deadline !== p.deadline || openTime !== p.open_time
 
   return (
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
+      {task && <Alert type={generating ? 'info' : task.status === 'failed' ? 'error' : 'success'} showIcon
+        message={[generationStatus(task), task.package_label, task.profile].filter(Boolean).join(' · ')}
+        description={taskMessageLabel(task.message)}
+        action={task.pkg_index != null && task.profile && <Button onClick={openTask}>{documentTaskAction(task)}</Button>} />}
       {p.status === 'failed' && <Alert type="error" showIcon message="解析失败" description={p.error}
         action={<Popconfirm title="使用原采购文件重试？" description="解析成功后，原确认版将存档，新结果需重新核对。"
           onConfirm={() => retryParse.mutate()}>
@@ -117,10 +135,15 @@ export default function ProjectDetailPage({ onNavigate }: { onNavigate?: () => v
             { title: '项目', dataIndex: 'project_name', ellipsis: true },
             { title: '预算(元)', dataIndex: 'budget_yuan', width: 120, render: (v: number | null) => v ? v.toLocaleString() : '—' },
             { title: '资格检查', width: 90, render: (_, row) => { const v = r.qualify?.verdicts?.[row.result_key]; return v ? <Tag color={VERDICT_COLOR[v]}>{v}</Tag> : '—' } },
-            { title: '生成', width: 150, render: (_, row) => { const g = r.generate?.[row.result_key]; return g ? <Tag color={g.export_blocked ? 'orange' : 'green'}>待补充 {g.todo_count}{g.with_draft ? ' · 含起草' : ''}</Tag> : '—' } },
+            { title: '生成', width: 150, render: (_, row, index) => {
+              if (generating?.pkg_index === index) return <Tag color="blue">{generationStatus(generating)}</Tag>
+              const g = r.generate?.[row.result_key]
+              return g ? <Tag color={g.export_blocked ? 'orange' : 'green'}>待补充 {g.todo_count}{g.with_draft ? ' · 含起草' : ''}</Tag> : '—'
+            } },
             { title: '上次文件检查结果', width: 210, render: (_, row) => { const v = r.review?.[row.result_key]; return v ? <Tag>{v.blocked ? '有投标无效风险' : '未发现投标无效风险'} {Object.entries(v.counts).map(([k, n]) => `${reviewLevelLabel(k)}${n}`).join(' ')}</Tag> : '—' } },
             { title: '预估评分', width: 190, render: (_, row) => { const v = r.score?.[row.result_key]; return v ? <span>技术 {v.tech_total ?? '—'}/{v.tech_max} · 商务 {v.biz_total ?? '—'}/{v.biz_max}{v.weighted !== null ? ` · 按权重折算 ${v.weighted}` : ''}</span> : '—' } },
             { title: '继续办理', width: 140, fixed: 'right', render: (_, row, index) => {
+              if (generating?.pkg_index === index && generating.profile) return <Button size="small" onClick={openTask}>查看进度</Button>
               const next = packageAction(p, { resultKey: row.result_key, profile })
               return <Button size="small" disabled={!ready || profilesLoading} onClick={() => {
                 onNavigate?.()
@@ -134,7 +157,7 @@ export default function ProjectDetailPage({ onNavigate }: { onNavigate?: () => v
         <Col xs={24} xl={12}>
           <Card size="small" title={`生成的文件（${p.files.length}）`}>
             <Typography.Paragraph type="secondary">草稿用于核对和修改；正式文件需在“准备投标文件”页通过检查后导出。修改资料后，需重新生成或检查。</Typography.Paragraph>
-            {p.files.length === 0 ? <Typography.Text type="secondary">尚未生成，请到“准备投标文件”页生成商务和技术文件</Typography.Text> : (
+            {p.files.length === 0 ? <Typography.Text type="secondary">{generating ? '草稿生成完成后，文件会显示在这里。' : '尚未生成，请到“准备投标文件”页生成商务和技术文件'}</Typography.Text> : (
               <Table size="small" rowKey="name" pagination={false} dataSource={p.files}
                 columns={[
                   { title: '文件', dataIndex: 'name', ellipsis: true, render: (v: string) => <a href={api.fileUrl(id, v)}>{v.startsWith('正式_') ? '正式件：' : '草稿：'}{v}</a> },
@@ -146,7 +169,7 @@ export default function ProjectDetailPage({ onNavigate }: { onNavigate?: () => v
         </Col>
         <Col xs={24} xl={12}>
           <Card size="small" title={`操作记录（${p.events.length}）`} style={{ maxHeight: 480, overflowY: 'auto' }}>
-            {p.tasks.filter((t) => taskActive(t.status)).map((t) => (
+            {p.tasks.filter(t => taskActive(t.status) && !tasks.some(item => item.id === t.id)).map((t) => (
               <Alert key={t.id} type="info" showIcon style={{ marginBottom: 8 }} message={`${taskKindLabel(t.kind)} 进行中 ${Math.round(t.progress * 100)}%`} description={taskMessageLabel(t.message)} />
             ))}
             <Timeline items={p.events.map((e: ProjectEvent) => ({

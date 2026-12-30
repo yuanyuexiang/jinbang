@@ -1,17 +1,20 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Alert, Badge, Button, Drawer, Empty, Input, type InputRef, Modal, Segmented, Spin, Tag, Tooltip } from 'antd'
+import { Alert, Badge, Button, Drawer, Empty, Input, type InputRef, Modal, Segmented, Spin, Tabs, Tag, Tooltip } from 'antd'
 import { ArrowRightOutlined, BellOutlined, DatabaseOutlined, FileSearchOutlined, SearchOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { priorities, searchRows, type DashboardRow } from './model'
 import { isWorkspaceIndex, overviewMine } from './home'
 import { useDashboard } from './useDashboard'
+import { DocumentTaskButton, DocumentTaskList } from './DocumentTaskList'
+import { useDocumentTasks } from '../documentTasks'
+import { taskActive } from '../projectNavigation'
 import './dashboard.css'
 import './DashboardTools.css'
 
-type Overlay = 'search' | 'tasks'
+type Overlay = 'search' | 'tasks' | 'background'
 type Panel = { overlay: Overlay; mine: boolean } | null
 const Context = createContext<(ReturnType<typeof useDashboard> & {
   open: (overlay: Overlay | null, mine?: boolean) => void
@@ -31,7 +34,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
   const user = useAuth(s => s.user)
   const enabled = !!user && !user.must_change_password
-  const data = useDashboard(enabled && (isWorkspaceIndex(pathname) || !!panel))
+  const data = useDashboard(enabled && (isWorkspaceIndex(pathname) || (!!panel && panel.overlay !== 'background')))
   useEffect(() => {
     if (!enabled) return
     const shortcut = (e: KeyboardEvent) => {
@@ -50,13 +53,15 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
 
 export function DashboardTools() {
   const { rows, panel, open, checking, loading, error, partial, retry } = useWorkspaceIndex()
+  const { tasks: documents, refreshTasks } = useDocumentTasks()
+  const running = documents.filter(t => t.mine && taskActive(t.status)).length
   const { pathname, search } = useLocation()
   const user = useAuth(s => s.user)
   const index = isWorkspaceIndex(pathname)
   const owner = new URLSearchParams(search).get('owner')
   const scopeMine = index && (pathname.toLowerCase().startsWith('/dashboard')
     ? overviewMine(owner, user?.role) : owner === 'me')
-  const mine = panel?.overlay === 'tasks' ? panel.mine : scopeMine
+  const mine = panel ? panel.mine : scopeMine
   const tasks = index || panel?.overlay === 'tasks'
     ? priorities(mine ? rows.filter(r => r.project.assignee?.id === user?.id) : rows) : []
   const close = () => open(null)
@@ -65,16 +70,26 @@ export function DashboardTools() {
       aria-keyshortcuts="Control+k Meta+k" aria-haspopup="dialog" aria-expanded={panel?.overlay === 'search'} title="搜索项目、企业或待办">
       <SearchOutlined /><span>全局搜索</span><kbd>{/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'} K</kbd>
     </button>
+    <DocumentTaskButton onOpen={() => { refreshTasks(); open('background', scopeMine) }} />
     <Tooltip title="待办中心">
       <Button aria-label="待办中心" type="text" onClick={() => open('tasks', scopeMine)}>
         <Badge count={index ? tasks.length : 0} size="small" offset={[3, -2]}><BellOutlined style={{ fontSize: 19 }} /></Badge>
       </Button>
     </Tooltip>
     {panel?.overlay === 'search' && <GlobalSearch onClose={close} />}
-    {panel?.overlay === 'tasks' && <Drawer open title="待办中心" onClose={close} width="min(560px, 100vw)">
-      {error || partial ? <Alert type="warning" showIcon message="部分状态暂不可用，请进入项目核对"
-        action={<Button onClick={retry} size="small">重试</Button>} /> : null}
-      <TaskList rows={tasks} mine={mine} loading={loading || checking} onClose={close} />
+    {(panel?.overlay === 'tasks' || panel?.overlay === 'background') && <Drawer open title="任务中心" onClose={close}
+      width="min(560px, 100vw)" styles={{ body: { paddingTop: 4 } }}>
+      <Tabs activeKey={panel.overlay} destroyOnHidden onChange={key => {
+        if (key === 'background') refreshTasks()
+        open(key === 'tasks' ? 'tasks' : 'background', mine)
+      }} items={[
+        { key: 'background', label: running ? '后台任务 (' + running + ')' : '后台任务', children: <DocumentTaskList close={close} /> },
+        { key: 'tasks', label: '业务待办', children: <>
+          {error || partial ? <Alert type="warning" showIcon message="部分状态暂不可用，请进入项目核对"
+            action={<Button onClick={retry} size="small">重试</Button>} /> : null}
+          <TaskList rows={tasks} mine={mine} loading={loading || checking} onClose={close} />
+        </> },
+      ]} />
     </Drawer>}
   </>
 }

@@ -137,6 +137,13 @@
 .jb-status.is-2 { color: #385b86; }
 .jb-status.is-3 { color: var(--jb-ready); }
 .jb-status.is-risk { color: var(--jb-risk); }
+.jb-row-status .jb-row-progress { display: block; line-height: 1; margin-bottom: 3px; max-width: 220px; }
+.jb-row-status .jb-row-result {
+  display: block; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.jb-row-result span { color: var(--jb-ready); margin-right: 4px; }
+.jb-row-result[data-status='failed'] span { color: var(--jb-risk); }
+.jb-row-status a:hover { text-decoration: underline; }
 .jb-home .jb-assignee:not(.ant-btn) { max-width: 100%; color: #4a6586; font-size: 13px; }
 .jb-actions { display: flex; align-items: center; gap: 6px; justify-content: end; }
 .jb-next { flex-shrink: 0; background: #edf4ff; color: var(--jb-link); padding: 7px 11px; font-size: 13px; border-radius: 7px; line-height: 1.4; }

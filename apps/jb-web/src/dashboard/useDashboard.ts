@@ -1,8 +1,9 @@
 import { useMinuteClock } from '../useMinuteClock'
 import { useQuery } from '@tanstack/react-query'
-import { api, type ProjectSnapshot } from '../api'
+import { api, type DocumentTask, type ProjectSnapshot } from '../api'
 import { useAuth } from '../auth'
-import { projectReady } from '../projectNavigation'
+import { useDocumentTasks } from '../documentTasks'
+import { projectReady, taskActive } from '../projectNavigation'
 import { dashboardRow } from './model'
 
 // 分批读取摘要，不在每个项目、每个采购包里分别发请求。
@@ -25,6 +26,7 @@ async function loadSnapshots(ids: string[], signal: AbortSignal) {
 export function useDashboard(enabled = true) {
   const uid = useAuth(s => s.user?.id)
   const now = useMinuteClock(enabled)
+  const { tasks, unread } = useDocumentTasks()
   const projects = useQuery({
     queryKey: ['projects', 'index', uid], queryFn: api.projectIndex, enabled,
     refetchOnWindowFocus: true, refetchInterval: q => q.state.data?.some(p =>
@@ -41,7 +43,14 @@ export function useDashboard(enabled = true) {
       s.packages.some(p => p.next_action === 'wait')) ? 10000 : 90000,
     gcTime: 60000,
   })
-  const rows = list.map(p => dashboardRow(p, snapshots.data?.get(p.id), now))
+  // 接口按进行中优先、更新时间倒序返回。新结果已查阅后，不再把旧失败提示翻出来。
+  const latest = new Map<string, DocumentTask>()
+  for (const task of tasks) if (!latest.has(task.project_id)) latest.set(task.project_id, task)
+  const rows = list.map(p => {
+    const task = latest.get(p.id)
+    const visible = task && (taskActive(task.status) || unread.includes(task))
+    return dashboardRow(p, snapshots.data?.get(p.id), now, visible ? task : undefined)
+  })
   return {
     rows, now, loading: projects.isLoading, error: projects.error,
     checking: !!keys.length && snapshots.isPending,

@@ -26,7 +26,9 @@ def reserve(s: Session, project: Project, pkg_index: int,
     at = (now or datetime.now(CST)).astimezone(CST)
     title = safe_part(pkg.project_name or trm.batch_name or trm.batch_no or project.filename, 24)
     package = safe_part('_'.join(filter(None, [pkg.sub_no, pkg.pkg_no])), 24)
+    label = ' '.join(filter(None, [pkg.sub_no, pkg.pkg_no])) or f'第 {pkg_index + 1} 包'
     return {'version': version, 'generated_at': at.isoformat(),
+            'pkg_index': pkg_index, 'package_label': label,
             'filename_prefix': f'{title}_{package}_V{version:03d}_{at:%Y%m%d-%H%M%S}'}
 
 

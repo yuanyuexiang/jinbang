@@ -16,7 +16,7 @@ from typing import Optional
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from jb_docgen import purchase_review, workflow
+from jb_docgen import generation_tasks, purchase_review, workflow
 from jb_kb import repo as kb_repo
 from jb_parser.trm import TRM
 from jb_store import Project, ProjectEvent, Task, assignments, init_db, session
@@ -121,7 +121,7 @@ async def create_project(file: UploadFile, background: BackgroundTasks):
 def reparse_project(project_id: str, background: BackgroundTasks, revision: str = ""):
     """复用已上传原包重新解析；旧确认版留在事件记录，不沿用到新解析。"""
     with session() as s:
-        p = s.scalar(select(Project).where(Project.id == project_id).with_for_update())
+        p = pm.lock_for_document_task(s, project_id)
         if p is None:
             raise HTTPException(404, "项目不存在")
         if revision and revision != purchase_review.revision(p):
@@ -269,6 +269,13 @@ def confirm_trm(project_id: str, trm: TRM, revision: str = "", draft: bool = Fal
         return {"ok": True, "revision": purchase_review.revision(p)}
 
 
+@app.get("/api/tasks")
+def list_tasks() -> dict[str, list[generation_tasks.DocumentTask]]:
+    """在各页面恢复项目生成进度和本人最近的生成结果。"""
+    with session() as s:
+        return {"tasks": generation_tasks.list_tasks(s, au.current_actor())}
+
+
 @app.get("/api/tasks/{task_id}")
 def get_task(task_id: str):
     with session() as s:
@@ -341,7 +348,11 @@ def generate_docs(project_id: str, profile: str, background: BackgroundTasks, pk
     if not 0 <= pkg_index < len(trm.packages):
         raise HTTPException(400, "所选采购包不存在，请重新选择")
     with session() as s:
-        p = s.execute(select(Project).where(Project.id == project_id).with_for_update()).scalar_one()
+        p = pm.lock_for_document_task(s, project_id)
+        if p is None:
+            raise HTTPException(404, "项目不存在")
+        if pm.active_task_id(s, project_id, pm.DOCUMENT_TASKS):
+            raise HTTPException(409, "项目已有解析或生成任务，请等待任务完成")
         try:
             workflow.selected_profile(p, pkg_index, kb_repo.load_profile(s, profile))
         except ValueError as exc:
@@ -353,12 +364,10 @@ def generate_docs(project_id: str, profile: str, background: BackgroundTasks, pk
         if prepared['confirmations'] and not allow_incomplete:
             raise HTTPException(409, '请先完成投标准备：' + '；'.join(x['message'] for x in prepared['confirmations'])
                                 + '。如需提前查看，请明确选择“生成待完善草稿”。')
-        if pm.active_task_id(s, project_id, pm.DOCUMENT_TASKS):
-            raise HTTPException(409, "项目已有解析或生成任务，请等待任务完成")
         from jb_docgen.versions import reserve
         version = reserve(s, p, pkg_index)
         t = Task(project_id=project_id, kind="generate", actor=au.current_actor(), result={
-            **version,
+            **version, 'profile': profile,
             'generation_mode': 'incomplete_draft' if allow_incomplete else 'prepared',
             'preparation_snapshot': prepared})
         s.add(t)

@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Card, Collapse, Modal, Progress, Select, Space, Spin, Switch, Table, Tabs, Tag, Typography, message } from 'antd'
 import { api, Finding, ItemScore } from '../api'
 import { errorMessage, purchaseWarningLabel, scoreKindLabel, scoreMethodLabel, taskMessageLabel } from '../uiLabels'
 import { preparationAction, projectView, ProjectView, taskFinished, workbenchControls } from '../projectNavigation'
 import { useTask } from '../useTask'
+import { useDocumentTasks } from '../documentTasks'
+import GenerationProgress from '../components/GenerationProgress'
 import MaterialPicker from '../components/MaterialPicker'
 import PreparationPanel from '../components/PreparationPanel'
 import { useProjectWorkspace } from '../components/ProjectWorkspace'
@@ -16,6 +18,7 @@ import OutputPreview from '../components/OutputPreview'
 import PreparationDecision from '../components/PreparationDecision'
 import ReviewPanel, { focusSection } from '../components/ReviewPanel'
 import { useWorkbenchEdits } from './useWorkbenchEdits'
+import { canEnterReview, workbenchTasks } from './workbenchTasks'
 import { specLabels } from './trmReview'
 import './WorkbenchPage.css'
 
@@ -33,6 +36,12 @@ function Workbench() {
   const { project, profile, profilesLoading, hasProfiles, pkgIndex, href, selectionLocked, setSelectionLocked, workflow, preparationQuery } = useProjectWorkspace()
   const { dirty, materialsDirty, setPreparationDirty, setMaterialsDirty, setRequirementDirty } = useWorkbenchEdits()
   const [searchParams, setSearchParams] = useSearchParams()
+  const { key: locationKey } = useLocation()
+  const currentLocation = useRef<string | null>(locationKey)
+  useLayoutEffect(() => {
+    currentLocation.current = locationKey
+    return () => { currentLocation.current = null }
+  }, [locationKey])
   const qc = useQueryClient()
   const [withDraft, setWithDraft] = useState(true)
   const [taskId, setTaskId] = useState<string>()
@@ -46,14 +55,23 @@ function Workbench() {
     setMaterialsOpen(true)
     focusSection(materialsAnchor.current)
   }
-  const effectiveTaskId = flow?.active_task_id ?? taskId
-  const { data: task, error: taskError } = useTask(effectiveTaskId)
+  const { tasks, error: progressError, loading: loadingTasks, unread, trackTask, refreshTasks, markRead } = useDocumentTasks()
   const step = projectView(searchParams.get('view'))
-  const setStep = (value: ProjectView) => setSearchParams(current => {
+  const requestedId = searchParams.get('genTask')
+  const { active, activeHere, selected, result, canRetry, otherVersion } = workbenchTasks(tasks, unread, flow,
+    { projectId: id, profile, pkgIndex, step, requestedId })
+  const effectiveTaskId = active?.id ?? flow?.active_task_id ?? taskId
+  const summary = tasks.find(t => t.project_id === id && t.id === effectiveTaskId)
+  // 全局摘要已包含生成进度。仅在解析或摘要尚未同步时，才单独查询任务。
+  const { data: fallback, error: taskError, refetch: refreshTask } = useTask(summary ? undefined : effectiveTaskId)
+  const task = summary ?? fallback
+  const setStep = (value: ProjectView, generationId?: string) => setSearchParams(current => {
     const next = new URLSearchParams(current)
     next.set('view', value)
     next.delete('task')
     next.delete('requirement')
+    if (generationId) next.set('genTask', generationId)
+    else next.delete('genTask')
     return next
   }, { replace: true })
   const preparationAnchor = useRef<HTMLDivElement>(null)
@@ -61,9 +79,10 @@ function Workbench() {
   useEffect(() => { if (requirementsOpen) requirementsAnchor.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, [requirementsOpen])
   const { data: preparation, error: preparationError, isFetching: preparationLoading, refetch: refreshPreparation } = preparationQuery
   const readiness = preparation?.readiness
-  const running = busy || (!!effectiveTaskId && !taskFinished(task?.status))
+  const running = busy || !!flow?.active_task_id || (!!effectiveTaskId && !taskFinished(task?.status))
   const controls = workbenchControls(flow, profile, !!flowError)
   const { generation: gen, otherCompany, canReview, canExport } = controls
+  const visibleTask = active ?? (!running ? result : undefined)
   const parameterLabels = specLabels(gen?.tech_params ?? [])
   const action = flow && preparation ? preparationAction(project.confirmed, flow, preparation) : undefined
   const locked = running || selectionLocked || !!flowError || !flow || !!preparationError || preparationLoading
@@ -101,19 +120,28 @@ function Workbench() {
   }, [step])
   useEffect(() => { setSelectionLocked(running); return () => setSelectionLocked(false) }, [running, setSelectionLocked])
   useEffect(() => {
-    if (!task || !taskFinished(task.status)) return
+    if (!fallback || !taskFinished(fallback.status)) return
     void refreshFlow()
+    if (fallback.kind === 'generate') refreshTasks()
     for (const key of ['trm', 'relationship', 'preparation', 'requirements', 'project-detail', 'qualification']) {
       void qc.invalidateQueries({ queryKey: [key, id] })
     }
     void qc.invalidateQueries({ queryKey: ['projects'] })
-    // 其他包或其他浏览器发起的任务只刷新状态，不改变当前用户所在的页面。
-    if (task.id === taskId && task.status === 'done') {
+    if (fallback.id === taskId && fallback.status === 'done' && fallback.kind === 'parse') {
       setTaskId(undefined)
-      if (task.kind === 'generate') setStep('review')
-      if (task.kind === 'parse') nav(href('trm'), { replace: true })
+      nav(href('trm'), { replace: true })
     }
-  }, [task?.id, task?.status, refreshFlow, qc, id])
+  }, [fallback?.id, fallback?.status, refreshFlow, refreshTasks, qc, id])
+  // 仅发起人留在原生成页时自动进入审阅。等本包已加载本次文件，避免闪现旧版本。
+  useEffect(() => {
+    if (step !== 'generate' || requestedId !== taskId) setTaskId(undefined)
+  }, [step, requestedId])
+  useEffect(() => {
+    if (!running && gen && canEnterReview(step, requestedId, taskId, task, flow?.generation_id)) setStep('review', taskId)
+  }, [step, requestedId, taskId, task?.id, task?.status, running, gen, flow?.generation_id])
+  useEffect(() => {
+    if (step === 'review' && !otherVersion && gen && flow?.generation_id) markRead([flow.generation_id])
+  }, [step, otherVersion, !!gen, flow?.generation_id, markRead])
 
   const run = async (allowIncomplete = false, draftEnabled = withDraft) => {
     if (!profile || !(allowIncomplete ? canDraft : canGenerate)) return message.warning('请核对最新的准备状态')
@@ -121,10 +149,13 @@ function Workbench() {
     setScore(null)
     try {
       const { task_id } = await api.generate(id, profile, pkgIndex, draftEnabled, allowIncomplete)
+      trackTask(task_id)
+      // 生成请求返回时，用户可能已经进入其他页面。后台照常跟踪，避免把用户带回工作台。
+      if (currentLocation.current !== locationKey) return
       setTaskId(task_id)
-      setStep('generate')
+      setStep('generate', task_id)
       await refreshFlow()
-    } catch (e) { message.error(errorMessage(e)) } finally { setBusy(false) }
+    } catch (e) { refreshTasks(); message.error(errorMessage(e)) } finally { setBusy(false) }
   }
   const draft = () => Modal.confirm({
     title: '生成待完善草稿',
@@ -211,16 +242,24 @@ function Workbench() {
         action={<Button type="primary" onClick={() => hasProfiles ? document.getElementById('project-company')?.focus() : nav('/kb')}>
           {hasProfiles ? '选择企业' : '前往企业资料'}
         </Button>} />}
-      {taskError && <Alert type="warning" showIcon message="暂时无法读取任务进度，正在重试" description={errorMessage(taskError)} />}
-      {task && step !== 'generate' && !taskFinished(task.status) && <Alert type="info" showIcon
-        message={task.kind === 'parse' ? '正在重新读取采购文件' : '本项目正在生成标书'}
-        description={taskMessageLabel(task.message)} />}
-      {task?.status === 'failed' && task.id === taskId && step !== 'generate' && <Alert type="error" showIcon message={taskMessageLabel(task.message)} />}
+      {(taskError || (progressError && (active || requestedId))) && <Alert type="warning" showIcon
+        message="暂时无法更新进度，正在重试" description="已保留上次查询的状态。"
+        action={<Button onClick={() => { refreshTasks(); if (taskError) void refreshTask() }}>重试</Button>} />}
+      {visibleTask && <GenerationProgress key={visibleTask.id} task={visibleTask} step={step} sameSelection={activeHere}
+        onPrepare={() => setStep('prepare')} onReview={() => setStep('review', visibleTask.id)}
+        onDismiss={!requestedId ? () => markRead([visibleTask.id]) : undefined}
+        onRetry={canRetry && canGenerate ? () => void run() : canRetry && canDraft ? draft : undefined} />}
+      {fallback && !taskFinished(fallback.status) && <Alert type="info" showIcon
+        message={fallback.kind === 'parse' ? '正在重新读取采购文件' : '正在生成投标文件草稿'}
+        description={<><Progress percent={Math.round(fallback.progress * 100)} status="active" />
+          {taskMessageLabel(fallback.message) || '正在排队'}<div>您可以切换页面，系统会在后台继续处理。</div></>} />}
+      {fallback?.status === 'failed' && fallback.id === taskId && !visibleTask && <Alert type="error" showIcon
+        message={fallback.kind === 'parse' ? taskMessageLabel(fallback.message) : '投标文件生成失败，请返回准备资料核对后重试。'} />}
       {preparationError && <Alert type="error" message="无法读取准备状态" description={errorMessage(preparationError)} action={<Button onClick={() => void refreshPreparation()}>重试</Button>} />}
       {otherCompany && <Alert type="info" showIcon message="本包最新标书属于其他企业"
         description="如需查看该版本，请切换投标企业。也可以为当前企业准备并生成新的标书。" />}
       {step === 'prepare' && <>
-        {profile && flow && !flowError && preparation && action && !preparationError &&
+        {!active && profile && flow && !flowError && preparation && action && !preparationError &&
           <PreparationDecision flow={flow} gen={gen} action={action} preparation={preparation}
             disabled={locked} dirty={dirty} materialsDirty={materialsDirty} onPrepare={prepareTask}
             onMaterials={openMaterials} onProcurement={goToProcurement} onReview={() => setStep('review')}
@@ -266,17 +305,19 @@ function Workbench() {
         }}>预览并重新解析原文件</Button>
       </Space> }]} />
       </>}
-      {step === 'generate' && <Card title="生成标书">
-        <Typography.Paragraph>使用本包已保存的资料生成商务、技术文件。已有版本会保留，生成后进入审阅。</Typography.Paragraph>
-        {task && task.status !== 'done' && <><Progress percent={Math.round(task.progress * 100)} status={task.status === 'failed' ? 'exception' : 'active'} /><Typography.Paragraph>{taskMessageLabel(task.message)}</Typography.Paragraph></>}
-        {!running && !readiness?.ready && <Alert type="warning" message="准备状态已变化，请返回准备资料核对，或明确生成待完善草稿。" />}
+      {step === 'generate' && !visibleTask && (!fallback || taskFinished(fallback.status)) && (running || loadingTasks || loadingFlow
+        ? <Spin aria-label="正在读取生成进度" /> : <Card title="生成标书">
+        {requestedId && !selected && !progressError && !fallback && <Alert type="info" message="最近任务中未找到这条记录，可从项目信息查看生成的文件。" />}
+        {selected?.status === 'done' && !selected.is_latest && <Alert type="info" message="本包已有更新版本，可从项目信息查看历史文件。" />}
         <Space wrap>
-          <Button disabled={running} onClick={() => setStep('prepare')}>返回准备资料</Button>
-          <Button type="primary" onClick={() => void run()} disabled={!canGenerate}>{generationLabel}</Button>
-          {gen && <Button disabled={running} onClick={() => setStep('review')}>审阅已有版本</Button>}
+          <Button onClick={() => setStep('prepare')}>返回准备资料</Button>
+          {!requestedId && <Button type="primary" onClick={() => void run()} disabled={!canGenerate}>{generationLabel}</Button>}
+          {gen && <Button onClick={() => setStep('review')}>审阅已有版本</Button>}
         </Space>
-      </Card>}
-      {step === 'review' && <div className="bid-review">
+      </Card>)}
+      {otherVersion && (workflow.isFetching ? <Spin aria-label="正在核对文件版本" /> : <Alert type="info" showIcon
+        message="本包的文件版本已变化，请到项目信息核对历史文件" action={<Button onClick={() => nav(href('files'))}>查看项目文件</Button>} />)}
+      {step === 'review' && !otherVersion && <div className="bid-review">
         {profile && !gen && !loadingFlow && !flowError && !running && <Alert showIcon type="info"
           message="当前企业尚未生成本包标书" description="生成商务和技术文件后，即可对照文件检查问题。"
           action={flow?.next_action === 'confirm_trm'

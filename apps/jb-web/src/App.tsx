@@ -3,10 +3,12 @@ import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-do
 import { Spin } from 'antd'
 import AdminLayout from './layout/AdminLayout'
 import { useAuth } from './auth'
+import { DocumentTaskProvider } from './documentTasks'
 import LoginPage from './pages/LoginPage'
 import DashboardPage from './pages/DashboardPage'
 import { homeTarget } from './dashboard/home'
 import ProjectsPage from './pages/ProjectsPage'
+import ProjectDetailPage from './pages/ProjectDetailPage'
 import TrmConfirmPage from './pages/TrmConfirmPage'
 import WorkbenchPage from './pages/WorkbenchPage'
 import KbListPage from './pages/kb/KbListPage'
@@ -40,30 +42,34 @@ function Guard({ admin, children }: { admin?: boolean; children: JSX.Element }) 
 
 export default function App() {
   const load = useAuth((s) => s.load)
+  const userId = useAuth(s => s.user?.id)
   useEffect(() => { load() }, [load])
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/*" element={
         <Guard>
-          <AdminLayout>
-            <Routes>
-              <Route path="/" element={<HomeRedirect />} />
-              <Route path="/dashboard" element={<DashboardPage />} />
-              <Route path="/projects" element={<ProjectsPage />} />
-              <Route path="/projects/:id" element={<ProjectWorkspace />}>
-                <Route index element={<ProjectEntry />} />
-                <Route path="trm" element={<TrmConfirmPage />} />
-                <Route path="qualify" element={<QualificationRedirect />} />
-                <Route path="workbench" element={<WorkbenchPage />} />
-              </Route>
-              <Route path="/kb" element={<KbListPage />} />
-              <Route path="/kb/:name" element={<KbCompanyPage />} />
-              <Route path="/profiles/:name" element={<ProfileRedirect />} />
-              <Route path="/settings" element={<SettingsPage />} />
-              <Route path="/users" element={<Guard admin><UsersPage /></Guard>} />
-            </Routes>
-          </AdminLayout>
+          <DocumentTaskProvider key={userId}>
+            <AdminLayout>
+              <Routes>
+                <Route path="/" element={<HomeRedirect />} />
+                <Route path="/dashboard" element={<DashboardPage />} />
+                <Route path="/projects" element={<ProjectsPage />} />
+                <Route path="/projects/:id" element={<ProjectWorkspace />}>
+                  <Route index element={<ProjectEntry />} />
+                  <Route path="files" element={<ProjectDetailPage />} />
+                  <Route path="trm" element={<TrmConfirmPage />} />
+                  <Route path="qualify" element={<QualificationRedirect />} />
+                  <Route path="workbench" element={<WorkbenchPage />} />
+                </Route>
+                <Route path="/kb" element={<KbListPage />} />
+                <Route path="/kb/:name" element={<KbCompanyPage />} />
+                <Route path="/profiles/:name" element={<ProfileRedirect />} />
+                <Route path="/settings" element={<SettingsPage />} />
+                <Route path="/users" element={<Guard admin><UsersPage /></Guard>} />
+              </Routes>
+            </AdminLayout>
+          </DocumentTaskProvider>
         </Guard>
       } />
     </Routes>

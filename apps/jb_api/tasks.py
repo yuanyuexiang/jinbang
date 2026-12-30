@@ -16,6 +16,7 @@ from jb_store import Project, Task, session
 from jb_store import auth as au
 from jb_store import config as cfg
 from jb_store import projects as pm
+from sqlalchemy import update
 
 BROKER = os.environ.get("CELERY_BROKER_URL", "")
 
@@ -38,6 +39,17 @@ def _as_actor(task_id: str) -> None:
     with session() as s:
         t = s.get(Task, task_id)
         au.set_actor(t.actor if t else "")
+
+
+def _claim_queued_generation(task_id: str, status: str, message: str) -> bool:
+    """投递超时后消息仍可能送达。仅允许排队中的任务开始执行或标记投递失败。"""
+    with session() as s:
+        result = s.execute(
+            update(Task)
+            .where(Task.id == task_id, Task.kind == "generate", Task.status == "queued")
+            .values(status=status, message=message)
+        )
+        return result.rowcount == 1
 
 
 def _parse_failed(task_id: str, project_id: str, error: str) -> None:
@@ -127,7 +139,7 @@ def _run_generate(task_id: str, project_id: str, profile_name: str, pkg_index: i
     config_api.install_usage_hook()      # Celery worker 进程内也记账、也读配置中心的 LLM 覆盖
     config_api.load_llm_settings()
     _as_actor(task_id)
-    _update(task_id, status="running", progress=0.05, message="加载采购要求与企业档案")
+    _update(task_id, progress=0.05, message="加载采购要求与企业档案")
     with session() as s:
         p = s.get(Project, project_id)
         cp = kb_repo.load_profile(s, profile_name)
@@ -274,6 +286,8 @@ def _run_generate(task_id: str, project_id: str, profile_name: str, pkg_index: i
 
 
 def run_generate(task_id: str, *args) -> None:
+    if not _claim_queued_generation(task_id, "running", "正在准备生成投标文件"):
+        return
     try:
         import jb_llm
         from jb_store.llm_connections import resolve
@@ -335,7 +349,10 @@ def submit_suggestion(background, task_id, *args):
 
 def submit_generate(background, task_id: str, *args) -> str:
     if celery_app is not None:
-        run_generate_celery.delay(task_id, *args)
+        try:
+            run_generate_celery.delay(task_id, *args)
+        except Exception:
+            _claim_queued_generation(task_id, "failed", "暂时无法提交生成任务，请稍后重试")
         return "celery"
     background.add_task(run_generate, task_id, *args)
     return "inprocess"

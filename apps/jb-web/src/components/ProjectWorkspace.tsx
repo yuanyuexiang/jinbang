@@ -73,6 +73,7 @@ function WorkspaceContent({ id }: { id: string }) {
       next.delete('view') // 新企业或新包从资料准备开始，避免沿用其他包的审阅位置。
       next.delete('requirement')
       next.delete('task')
+      next.delete('genTask')
       return next
     }, { replace: true })
   }

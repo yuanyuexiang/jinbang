@@ -5,7 +5,7 @@ import { Alert, Button, Drawer, Dropdown, Modal, Select, Tag, message } from 'an
 import { MoreOutlined, UserOutlined } from '@ant-design/icons'
 import { api, type Project } from '../api'
 import { useAuth } from '../auth'
-import { projectReady, projectUrl } from '../projectNavigation'
+import { projectReady, projectUrl, taskActive } from '../projectNavigation'
 import { errorMessage } from '../uiLabels'
 import { packageStep, type DashboardRow } from './model'
 
@@ -47,15 +47,16 @@ function AssignProject({ project, close }: { project: Project; close: () => void
 }
 
 export function PackageList({ row, close }: { row: DashboardRow; close: () => void }) {
+  const task = row.documentTask && taskActive(row.documentTask.status) ? row.documentTask : undefined
   return <Drawer open title="各采购包下一步" onClose={close} width="min(540px, 100vw)">
     <div className="jb-task-list">
       <strong>{row.title}</strong>
       <p>按各包最新生成版本显示，进入后将重新核对企业、采购包和文件。</p>
       {row.packages.map(p => {
-        const step = packageStep(row.project.id, p)
+        const step = packageStep(row.project.id, p, task)
         return <Link key={p.result_key} to={step.url} onClick={close}>
           <strong>{p.label} · {p.profile || '尚无生成版本'}</strong>
-          <span>{p.issues.map(i => i.message).join('；') || step.reason}</span>
+          <span>{task ? step.reason : p.issues.map(i => i.message).join('；') || step.reason}</span>
           <div><Tag color={p.can_export ? 'green' : 'blue'}>{step.lane}</Tag>{step.action} →</div>
         </Link>
       })}
@@ -81,7 +82,12 @@ export function ProjectActions({ row }: { row: DashboardRow }) {
   const qc = useQueryClient()
   const remove = useMutation({
     mutationFn: () => api.deleteProject(p.id),
-    onSuccess: () => { setConfirm(false); message.success('项目已删除'); void qc.invalidateQueries({ queryKey: ['projects'] }) },
+    onSuccess: () => {
+      setConfirm(false)
+      message.success('项目已删除')
+      void qc.invalidateQueries({ queryKey: ['projects'] })
+      void qc.invalidateQueries({ queryKey: ['document-tasks'] })
+    },
     onError: e => message.error(errorMessage(e)),
   })
   const ready = projectReady(p)
