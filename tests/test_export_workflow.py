@@ -25,6 +25,7 @@ def bid(client, tmp_path, monkeypatch):
             d.save(path)
             paths.append(str(path))
         return GenResult(*paths, docx_todos={Path(p).name: scan_docx(p) for p in paths},
+                         technical_conflict=body.get('technical_conflict', ''),
                          layout_issues={Path(paths[0]).name: [body['layout_issue']]}
                          if body.get('layout_issue') else {})
 
@@ -96,6 +97,21 @@ def test_layout_issue_blocks_formal_but_keeps_draft_download(bid):
     ]
     assert '商务文件 · 未能应用采购文件规定的格式' in export(bid, name)['blocked_by']
     assert bid['client'].get(bid['url'] + '/files/' + name).status_code == 200
+
+
+def test_fixed_technical_declaration_conflict_blocks_formal_export_only(bid):
+    conflict = '技术参数与技术偏差表固定声明“无偏差”冲突'
+    bid['body']['technical_conflict'] = conflict
+    name = generate(bid)
+    assert review(bid).json()['blocked'] is False
+    flow = state(bid)
+    assert flow['can_review'] and not flow['can_export']
+    assert {'code': 'technical_conflict', 'message': conflict} in flow['issues']
+    assert conflict in export(bid, name)['blocked_by']
+    assert bid['client'].get(bid['url'] + '/files/' + name).status_code == 200
+    del bid['body']['technical_conflict']
+    corrected = generate(bid)
+    assert not review(bid).json()['blocked'] and export(bid, corrected)['ok']
 
 
 def test_formal_copy_repeat_export_and_restored_review(bid, monkeypatch):

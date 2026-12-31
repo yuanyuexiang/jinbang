@@ -23,7 +23,7 @@ from .commercial import deviation
 from .evidence import certificates_for, general_certificates, insert_credit, insert_scans
 from .placeholders import todo
 from .quote_response import append_quote_response
-from .techparams import TechParamResult, deviation_rows, fill_spec, product_for_spec
+from .techparams import TechParamResult, fill_spec, product_for_spec
 from .techparams import star_text as _star
 
 
@@ -89,6 +89,11 @@ class GenContext:
     todos: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)          # 生成过程说明（母版回退原因等）
     attachment_layouts: dict = field(default_factory=dict)  # 经核对的原始图片 inline XML（裁切/旋转）
+
+    technical_labels: dict[str, str] = field(default_factory=dict)
+    technical_row_count: int = 0
+    technical_issues: list[str] = field(default_factory=list)
+    technical_conflict: str = ""
 
     def need(self, value: Optional[str], what: str) -> str:
         if value:
@@ -340,25 +345,115 @@ def build_commercial(ctx: GenContext, out_path: str) -> str:
 
 # ---------- 技术文件 ----------
 
+# 技术文件生成规范 001。首行只表达规定的表样，参数核对结果另存于 GenResult.tech_params。
+TECHNICAL_HEADER = ["序号", "采购文件条目号", "采购文件条款", "响应文件条款", "偏差说明"]
+TECHNICAL_ROW = ("1", "/", "/", "/", "无偏差")
+
+
+def technical_rows() -> list[list[str]]:
+    return [list(TECHNICAL_ROW)] + [[""] * 5 for _ in range(7)]
+
+
+def technical_fields(ctx: GenContext) -> dict[str, str]:
+    """从本次采购和所选分标、包取值，不按包号跨分标查找。"""
+    pkg = ctx.pkg
+
+    def key(s: Optional[str]) -> str:
+        return re.sub(r"\s+", "", s or "")
+
+    details = {key(k).rstrip("：:"): v.strip() for k, v in pkg.demand_details.items() if v}
+
+    def candidates(*sources: Optional[str]) -> dict[str, str]:
+        return {key(v): v.strip() for v in sources if v and key(v).strip("_＿-/—")}
+
+    def resolve(label: str, values: dict[str, str]) -> str:
+        if len(values) == 1:
+            return next(iter(values.values()))
+        reason = "来源冲突，请核对" if values else "缺失，请核对"
+        return ctx.need(None, f"技术偏差表{label}{reason}")
+
+    codes = candidates(pkg.sub_no, details.get("分标编号"), details.get("采购编号(分标编号)"))
+    subs = candidates(details.get("分标名称"), pkg.sub_name)
+    numbers = candidates(details.get("包号"), pkg.pkg_no)
+    mismatch = any(len(values) > 1 for values in (codes, subs, numbers))
+    if mismatch:
+        # 不从其他分标或包的需求行补缺，包括可能已由该行写入的项目名。
+        if len(subs) < 2:
+            subs = candidates(pkg.sub_name)
+        if len(numbers) < 2:
+            numbers = candidates(pkg.pkg_no)
+    sub = (ctx.need(None, "技术偏差表分标编号冲突，请核对分标名称")
+           if len(codes) > 1 else resolve("分标名称", subs))
+    number = resolve("包号", numbers)
+
+    # 服务需求表的 project_name 还可能来自标段名或包名。
+    aliases = candidates(pkg.pkg_name, pkg.sub_name, details.get("招标项目标段名称"),
+                         details.get("包名称（采购项目名称）"), details.get("包名称"))
+    prefix = r"^\s*(?:采购|招标)?项目名称\s*[:：]\s*"
+
+    def title(value: Optional[str]) -> str:
+        return re.sub(prefix, "", value or "").strip()
+
+    explicit = [title(item.content) for item in ctx.trm.prenotice
+                if key(item.name).rstrip("：:") in ("采购项目名称", "招标项目名称", "项目名称")]
+    if mismatch:
+        name = ctx.need(None, "技术偏差表项目名称来源冲突，请核对所选分标和包")
+    else:
+        explicit.extend(title(details.get(k)) for k in ("采购项目名称", "招标项目名称", "项目名称"))
+        project = title(pkg.project_name)
+        batch = title(ctx.trm.batch_name)
+        titles = candidates(*explicit)
+        if key(project) not in aliases and (key(project) != key(batch) or not titles):
+            titles.update(candidates(project))
+        if not titles and key(batch) not in aliases and re.search(r"采购|招标", batch):
+            titles.update(candidates(batch))
+        name = resolve("项目名称", titles)
+    return {"项目名称": name, "分标名称": sub, "包号": number}
+
+
+def technical_caption(values: dict[str, str]) -> str:
+    return "　".join(f"{k}：{v}" for k, v in values.items())
+
+
+def review_technical_deviation(ctx: GenContext, results: list[TechParamResult]) -> None:
+    count = sum(len(r.deviations) for r in results)
+    declared = (ctx.profile.bid_context.get("commercial") or {}).get("technical_deviation") or ""
+    conclusion = re.sub(r"\s+", "", declared).rstrip("。")
+    # 固定表样不是核对结论。明确冲突留在系统内阻止正式导出，不当作排版错误。
+    ctx.technical_conflict = ""
+    if count:
+        message = f"技术参数核对发现 {count} 项偏差，与技术偏差表固定声明“无偏差”冲突，请核对响应后重新生成。"
+        ctx.technical_conflict = message
+    elif re.match(r"^(?:有|存在|含有)(?:\d+项)?(?:技术)?(?:正|负)?偏差(?:$|[，,。:：；;、（(])", conclusion):
+        message = "本包已声明存在技术偏差，与技术偏差表固定声明“无偏差”冲突，请核对本包声明和响应文件。"
+        ctx.technical_conflict = message
+    elif conclusion and conclusion not in ("无偏差", "无技术偏差"):
+        message = f"技术偏差核对记录为“{declared}”，请核对与技术偏差表固定声明“无偏差”的差异。"
+    elif not conclusion or any(r.unknowns or r.todos for r in results):
+        message = "技术偏差尚未全部核实，请在提交前核对技术偏差表固定声明“无偏差”。"
+    else:
+        return
+    if message not in ctx.notes:
+        ctx.notes.append(message)
+
+
 def build_technical(ctx: GenContext, out_path: str) -> tuple[str, list[TechParamResult]]:
     d = _doc()
     k, p = ctx.profile, ctx.pkg
     _cover(d, ctx, "技术文件")
     results: list[TechParamResult] = []
 
-    # 1. 技术偏差表（汇总所有规范书的偏差）
+    # 1. 技术偏差表
     _h(d, "技术偏差表", 1)
-    all_dev: list[dict] = []
     specs = [sd for sd in p.spec_docs if not sd.reference_only]
     for sd in specs:
-        r = fill_spec(sd, product_for_spec(p, sd, ctx.product))
-        results.append(r)
-        all_dev += deviation_rows(r)
-    if all_dev:
-        _table(d, ["序号", "对应条款", "招标文件要求", "投标响应", "偏差说明"],
-               [[x["序号"], x["对应条款"], x["招标文件要求"], x["投标响应"], x["偏差说明"]] for x in all_dev])
-    else:
-        _table(d, ["序号", "对应条款", "招标文件要求", "投标响应", "偏差说明"], [["1", "/", "/", "/", deviation(ctx, "technical")]])
+        results.append(fill_spec(sd, product_for_spec(p, sd, ctx.product)))
+    review_technical_deviation(ctx, results)
+    ctx.technical_issues.clear()
+    ctx.technical_labels = technical_fields(ctx)
+    _p(d, technical_caption(ctx.technical_labels))
+    table = _table(d, TECHNICAL_HEADER, technical_rows())
+    ctx.technical_row_count = len(table.rows)
 
     # 2. 业绩文件
     _h(d, "业绩文件", 1)

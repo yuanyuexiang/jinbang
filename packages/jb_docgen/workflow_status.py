@@ -10,7 +10,7 @@ class WorkflowIssue(BaseModel):
     code: Literal[
         "not_generated", "trm_unconfirmed", "task_active", "superseded", "profile_mismatch",
         "inputs_changed", "inputs_missing", "confirmation_stale", "team_incomplete",
-        "file_changed", "file_unreadable", "layout_issue", "preparation_incomplete",
+        "file_changed", "file_unreadable", "layout_issue", "technical_conflict", "preparation_incomplete",
         "review_required", "rules_changed", "review_blocked", "placeholders", "plans_unconfirmed",
     ]
     message: str

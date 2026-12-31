@@ -173,8 +173,12 @@ def test_generate_from_master(tmp_path):
     text, d = _text(res.technical_path)
     assert "商务偏差表" not in text and d.paragraphs[0].text == "投标文件"
     assert "项目名称：测试项目项目编号：T-2026-01分标名称：综合网管分标编号：分标1包名称：包1包号：包1" in text
-    # 技术偏差表：衰减偏差进表，"其他"行与声明行保留
-    assert "1 | 参数表第2行 衰减 | ≤0.21 | 13.2" in text and " | 其他 | " in text and "投标人声明" in text
+    # 有实际偏差时同样只填固定首行，详细结果留在系统中。
+    assert text.count("1 | / | / | / | 无偏差") == 1 and "参数表第2行 衰减" not in text
+    assert " | 其他 | " in text and "投标人声明" in text
+    assert len(res.tech_params) == 2 and all(r.deviations for r in res.tech_params)
+    assert '冲突' in res.technical_conflict and res.technical_conflict in res.notes
+    assert not any("技术偏差表" in s for v in res.layout_issues.values() for s in v)
     # 参数表：两本规范书 → 模板表克隆，保证值为具体值；模板序号/省略号行被数据替换
     params = [t for t in d.tables if len(t.rows) > 2 and "投标人保证值" in " ".join(c.text for c in t.rows[2].cells)]
     assert len(params) == 2 and "技术规范书 9999-500000001-00002" in text
@@ -200,7 +204,15 @@ def test_fallback_when_master_has_no_parts(tmp_path):
     trm, pkg = _trm_pkg()
     res = generate(trm, pkg, _profile(), str(tmp_path / "out"), master_docx=str(tmp_path / "plain.docx"))
     assert res.mode == {"commercial": "plain", "technical": "plain"}
-    assert len(res.notes) == 2 and os.path.exists(res.commercial_path) and os.path.exists(res.technical_path)
+    assert sum("退回自建版式" in note for note in res.notes) == 2
+    assert os.path.exists(res.commercial_path) and os.path.exists(res.technical_path)
+    text, out = _text(res.technical_path)
+    assert "项目名称：测试项目　分标名称：综合网管　包号：包1" in text
+    assert "参数表第2行 衰减" not in text and all(r.deviations for r in res.tech_params)
+    table = M.find_table(out, ["采购文件条目号", "偏差说明"])
+    assert [c.text for c in table.rows[1].cells] == ["1", "/", "/", "/", "无偏差"]
+    assert len(table.rows) == 9 and all(not c.text for r in table.rows[2:] for c in r.cells)
+    assert not any("技术偏差表" in s for v in res.layout_issues.values() for s in v)
 
 
 def test_attachment_pictures(tmp_path):
@@ -238,6 +250,168 @@ def test_procurement_deviation_fills_original_table():
     assert len(doc.tables) == 1
     assert [c.text for c in table.rows[1].cells] == ['1', '/', '/', '/', '无偏差']
     assert '投标人声明' in table.rows[2].cells[0].text
+
+
+def test_technical_deviation_preserves_master_on_export(tmp_path):
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    master = _master(str(tmp_path / 'deviation.docx'))
+    doc = docx.Document(master)
+    original = M.find_table(doc, ['偏差事项', '偏差说明'])
+    headers = ['序号', '采购文件条目号', '采购文件条款', '响应文件条款', '偏差说明']
+    table = _table(doc, [headers] + [[''] * 5 for _ in range(9)])
+    original._tbl.getparent().replace(original._tbl, table._tbl)
+    table.style = 'Table Grid'
+    table.autofit = False
+    table.rows[1].height = Pt(18)
+    table.rows[1].height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
+    for cell in table.rows[1].cells:
+        p = cell.paragraphs[0]
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.paragraph_format.keep_with_next = True
+        run = p.runs[0] if p.runs else p.add_run()
+        run.bold = True
+        run.font.size = Pt(12)
+    declaration = '响应供应商声明：除本表列明偏差外，接受其余技术条件。'
+    table.cell(9, 0).merge(table.cell(9, 4)).text = declaration
+    doc.save(master)
+    trm, pkg = _trm_pkg()
+    pkg.spec_docs = []
+    result = generate(trm, pkg, _profile(), str(tmp_path / 'out'), master_docx=master)
+    assert result.mode['technical'] == 'master', result.notes
+    out = docx.Document(result.technical_path)
+    tables = [t for t in out.tables if '偏差说明' in [c.text for c in t.rows[0].cells]]
+    assert len(tables) == 1
+    actual = tables[0]
+    assert len(actual.rows) == 10
+    assert [c.text for c in actual.rows[0].cells] == headers
+    assert [c.text for c in actual.rows[1].cells] == ['1', '/', '/', '/', '无偏差']
+    assert all(not c.text for row in actual.rows[2:9] for c in row.cells)
+    assert actual.cell(9, 0).text == declaration
+    assert len(M.distinct_cells(actual.rows[9])) == 1
+    assert actual.rows[1].height == Pt(18)
+    assert actual.rows[1].height_rule == WD_ROW_HEIGHT_RULE.EXACTLY
+    assert actual.style.style_id == table.style.style_id
+    assert [c.width for c in actual.columns] == [c.width for c in table.columns]
+    for cell in actual.rows[1].cells:
+        p = cell.paragraphs[0]
+        assert p.alignment == WD_ALIGN_PARAGRAPH.CENTER
+        assert p.paragraph_format.keep_with_next
+        assert p.runs[0].bold and p.runs[0].font.size == Pt(12)
+    assert not table.cell(1, 0).text
+
+
+def test_technical_deviation_is_idempotent():
+    from jb_docgen.builder import GenContext
+    from jb_docgen.master_builder import _fill_deviation
+
+    doc = docx.Document()
+    table = _table(doc, [
+        ['序号', '采购文件条目号', '采购文件条款', '响应文件条款', '偏差说明'],
+        ['1', '/', '/', '/', '无偏差'],
+        ['', '', '', '', ''],
+    ])
+    ctx = GenContext(TRM(), PackageTRM(), _profile())
+    before = table._tbl.xml
+    _fill_deviation(doc, [], ctx)
+    assert table._tbl.xml == before and len(doc.tables) == 1
+    table.cell(1, 2).text = '须逐条应答的既有条款'
+    _fill_deviation(doc, [], ctx)
+    assert table._tbl.xml == before and len(doc.tables) == 1
+    assert ctx.notes and not doc.paragraphs
+
+
+@pytest.mark.parametrize(('declared', 'conflict'), [
+    ('', False), ('有偏差', True), ('存在技术偏差，详见附件', True),
+    ('无偏差', False), ('无技术偏差。', False), ('没有偏差', False),
+])
+def test_technical_fixed_row_for_every_declaration(declared, conflict):
+    from jb_docgen.builder import GenContext
+    from jb_docgen.master_builder import _fill_deviation, technical_deviation_issues
+
+    trm, pkg = _trm_pkg()
+    profile = _profile()
+    profile.bid_context['commercial']['technical_deviation'] = declared
+    ctx = GenContext(trm, pkg, profile)
+    doc = docx.Document()
+    doc.add_paragraph('技术偏差表（须逐项响应）')
+    doc.add_paragraph('项目名称：____分标名称：____包号：____')
+    table = _table(doc, [
+        ['序号', '采购文件条目号', '采购文件条款', '响应文件条款', '偏差说明'],
+        ['1', '旧条目', '旧条款', '旧响应', '有偏差'],
+        ['', '', '', '', ''],
+    ])
+    _fill_deviation(doc, [], ctx)
+    assert [c.text for c in table.rows[1].cells] == ['1', '/', '/', '/', '无偏差']
+    assert len(doc.paragraphs) == 2 and len(doc.tables) == 1
+    assert doc.paragraphs[1].text == '项目名称：测试项目分标名称：综合网管包号：包1'
+    assert not ctx.todos and any('逐条' in note for note in ctx.notes)
+    assert bool(ctx.technical_conflict) is conflict
+    assert not technical_deviation_issues(doc, ctx)
+    doc.paragraphs[1].text = doc.paragraphs[1].text.replace('包1', '包2')
+    table.cell(1, 4).text = '被改写'
+    issues = technical_deviation_issues(doc, ctx)
+    assert any('包号' in s for s in issues) and any('首行' in s for s in issues)
+
+
+def test_technical_selected_package_and_split_caption(tmp_path):
+    from jb_docgen.builder import GenContext
+    from jb_docgen.master_builder import _fill_deviation, technical_deviation_issues
+
+    first = PackageTRM(sub_no='A', sub_name='其他分标', pkg_no='包01', project_name='其他项目')
+    selected = PackageTRM(sub_no='B', sub_name='线路运维', pkg_no='包01', project_name='东区标段',
+                          demand_details={'招标项目标段名称': '东区标段', '采购项目名称': '年度运维采购项目',
+                                          '分标编号': 'B', '包号': '包01'})
+    ctx = GenContext(TRM(packages=[first, selected]), selected, _profile())
+    doc = docx.Document()
+    outside = doc.add_paragraph('项目名称：其他表格项目')
+    doc.add_paragraph('技术偏差表')
+    p = doc.add_paragraph()
+    p.add_run('项 目').bold = True
+    p.add_run('名称:')
+    p.add_run('____').underline = True
+    p.add_run('\t项目编号：保持原值　分标名')
+    p.add_run('称：旧分标\t包 号：')
+    p.add_run('旧包')
+    _table(doc, [['序号', '招标文件条目号', '招标文件条款', '投标文件条款', '偏差说明'], [''] * 5])
+    _fill_deviation(doc, [], ctx)
+    before = p._p.xml
+    _fill_deviation(doc, [], ctx)
+    assert p._p.xml == before and outside.text == '项目名称：其他表格项目'
+    assert p.text == '项 目名称:年度运维采购项目\t项目编号：保持原值　分标名称：线路运维\t包 号：包01'
+    assert p.runs[0].bold and p.runs[2].underline
+    path = tmp_path / 'selected.docx'
+    doc.save(path)
+    assert not technical_deviation_issues(docx.Document(path), ctx)
+
+
+def test_technical_missing_or_conflicting_values():
+    from jb_docgen.builder import GenContext, technical_fields
+    from jb_parser.trm import PrenoticeClause
+
+    pkg = PackageTRM(pkg_no='001', sub_name='服务', project_name='甲包', pkg_name='甲包')
+    ctx = GenContext(TRM(batch_name='普通批次'), pkg, _profile())
+    assert '项目名称缺失' in technical_fields(ctx)['项目名称']
+    ctx.trm.batch_name = '项目名称：年度服务采购项目'
+    assert technical_fields(ctx) == {'项目名称': '年度服务采购项目', '分标名称': '服务', '包号': '001'}
+    ctx.trm.prenotice = [PrenoticeClause(name='项目名称', content='项目甲')]
+    pkg.demand_details = {'采购项目名称': '项目乙', '分标名称': '设备', '包号': '002'}
+    assert all('冲突' in v and '待补充' in v for v in technical_fields(ctx).values())
+
+
+def test_technical_protected_declaration_is_preserved():
+    from jb_docgen.builder import GenContext
+    from jb_docgen.master_builder import _fill_deviation, technical_deviation_issues
+
+    doc = docx.Document()
+    table = _table(doc, [['序号', '采购文件条目号', '采购文件条款', '响应文件条款', '偏差说明'], [''] * 5])
+    table.cell(1, 0).merge(table.cell(1, 4)).text = '响应供应商声明：保留原文'
+    ctx = GenContext(*_trm_pkg(), _profile())
+    before = table._tbl.xml
+    _fill_deviation(doc, [], ctx)
+    assert table._tbl.xml == before and len(doc.tables) == 1 and not doc.paragraphs
+    assert technical_deviation_issues(doc, ctx)
 
 
 def test_service_performance_preserves_original_columns():

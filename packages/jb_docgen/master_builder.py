@@ -24,12 +24,18 @@ from jb_kb.selection import certificate_validity
 from . import commercial_document as forms
 from . import master as M
 from .builder import (
+    TECHNICAL_HEADER,
+    TECHNICAL_ROW,
     GenContext,
     append_spec_responses,
     fill_blanks,
     iter_markdown,
     narrative_reference,
+    review_technical_deviation,
     spec_label,
+    technical_caption,
+    technical_fields,
+    technical_rows,
 )
 from .commercial import deviation
 from .cover import shared
@@ -38,7 +44,7 @@ from .evidence import insert_scans as _insert_scans
 from .financials import fill as _fill_financials
 from .financials import reports
 from .placeholders import todo
-from .techparams import TechParamResult, deviation_rows, fill_spec, product_for_spec
+from .techparams import TechParamResult, fill_spec, product_for_spec
 from .techparams import star_text as _star
 
 _ANY = re.compile(r"^[\s\S]+$")
@@ -412,22 +418,194 @@ def _fill_params(doc, ctx: GenContext, results: list[TechParamResult]):
     return last
 
 
-def _fill_deviation(doc, results: list[TechParamResult], ctx: GenContext) -> None:
-    rows = [x for r in results for x in deviation_rows(r)]
-    recs = [{"clause": x["对应条款"], "req": x["招标文件要求"], "resp": x["投标响应"], "note": x["偏差说明"]} for x in rows] \
-        or [{"clause": "/", "req": "/", "resp": "/", "note": deviation(ctx, "technical")}]
-    colmap = [("偏差事项|对应条款|条目号", "clause"),
-              ("招标文件条款|采购文件条款|要求", "req"),
-              ("投标文件条款|应答文件条款|响应文件条款|响应", "resp"),
-              ("偏差说明|说明", "note"), ("条款", "clause")]
-    t = M.find_table(doc, ["偏差事项", "对应条款", "招标文件要求", "采购文件要求",
-                           "投标文件响应", "应答文件响应", "采购文件条目号", "偏差说明"])
-    if t is not None and M.fill_by_header(t, recs, colmap):
+# 仅在技术偏差表的表头区域替换这三项。其他标签只用来确定字段边界。
+_CAPTION_KEYS = ("采购项目名称", "招标项目名称", "项目名称", "分标名称", "包号",
+                 "项目编号", "采购项目编号", "招标编号", "采购编号", "分标编号", "包名称",
+                 "项目单位", "投标人名称", "应答人名称", "响应供应商名称", "供应商名称", "日期",
+                 "投标人", "应答人", "响应供应商", "签字", "签章", "备注", "说明", "联系人", "电话")
+_CAPTION_LABEL = re.compile("(" + "|".join(r"\s*".join(k) for k in _CAPTION_KEYS) + r")\s*[:：]")
+
+
+def _caption_slots(text):
+    labels = list(_CAPTION_LABEL.finditer(text))
+    for i, match in enumerate(labels):
+        key = M.norm(match[1])
+        if key.endswith("项目名称"):
+            key = "项目名称"
+        if key not in ("项目名称", "分标名称", "包号"):
+            continue
+        start = match.end()
+        end = labels[i + 1].start() if i + 1 < len(labels) else len(text)
+        raw = text[start:end]
+        # 不把同段的下一行、附注或非目标标签当成旧值一起覆盖。
+        suffix = re.search(r"[\r\n]|[（(](?:盖章|签字|签章|加盖|填写|如有)|"
+                           r"[，,；;\t　 ]+[^，,；;：:\s]{1,16}[：:]", raw)
+        if suffix:
+            raw = raw[:suffix.start()]
+        # 保留分隔空格、制表符、手动换行及标点。空标签在冒号后直接补值。
+        value = raw.rstrip(" \t\r\n\u3000，,、；;。")
+        if value.strip():
+            start += len(value) - len(value.lstrip())
+        yield key, start, match.end() + len(value)
+
+
+def _caption_paragraphs(doc, table, index):
+    for node in table._tbl.itersiblings(preceding=True):
+        if node.tag != qn("w:p"):
+            break
+        p = Paragraph(node, doc._body)
+        text = M.norm(p.text)
+        if "技术偏差表" in text:
+            yield p
+            break
+        if "商务偏差表" in text:
+            break
+        if text and not _CAPTION_LABEL.search(text) and not re.search(r"逐[条项]|^说明|^注[：:]", text):
+            break
+        yield p
+    for row in table.rows[:index]:
+        for cell in M.distinct_cells(row):
+            yield from cell.paragraphs
+
+
+def _fill_caption(paragraphs, ctx):
+    slots = [(p, list(_caption_slots(p.text))) for p in paragraphs]
+    if not any(fields for _, fields in slots):
         return
-    p = M.find_paragraph(doc, r"技术偏差表")
-    anchor = (t._tbl if t is not None else p._p if p is not None else M.last_body_element(doc))
-    M.insert_table_after(doc, anchor, ["序号", "对应条款", "招标文件要求", "投标响应", "偏差说明"],
-                         [[str(i + 1), x["clause"], x["req"], x["resp"], x["note"]] for i, x in enumerate(recs)], like=t)
+    values = technical_fields(ctx)
+    for p, fields in slots:
+        # 逆序修改，前一个字段的偏移量不受后面替换长度的影响。
+        for key, start, end in reversed(fields):
+            ctx.technical_labels[key] = values[key]
+            if p.text[start:end] != values[key]:
+                pattern = re.compile(rf"(?<=\A[\s\S]{{{start}}})[\s\S]{{{end - start}}}")
+                M.fill_paragraph(p, [(pattern, lambda _, v=values[key]: v)])
+
+
+def _technical_header(table):
+    headers = (
+        ('序号',),
+        ('采购文件条目号', '招标文件条目号', '对应条款', '偏差事项'),
+        ('采购文件条款', '招标文件条款', '采购文件要求', '招标文件要求'),
+        ('响应文件条款', '投标文件条款', '应答文件条款', '投标文件响应',
+         '应答文件响应', '响应文件响应', '投标响应'),
+        ('偏差说明',),
+    )
+    for index, row in enumerate(table.rows[:3]):
+        labels = [M.norm(c.text) for c in M.distinct_cells(row)]
+        if len(labels) == 5 and all(v in names for v, names in zip(labels, headers)):
+            return index
+    return None
+
+
+def _technical_tables(doc):
+    for table in doc.tables:
+        index = _technical_header(table)
+        if index is None:
+            continue
+        # 采购文件可能在技术段同时附上同列名的商务表样。
+        for node in table._tbl.itersiblings(preceding=True):
+            if node.tag != qn("w:p"):
+                break
+            heading = M.norm(Paragraph(node, doc._body).text)
+            if "技术偏差表" in heading:
+                break
+            if "商务偏差表" in heading:
+                index = None
+                break
+        if index is not None:
+            yield table, index
+
+
+def _technical_issue(ctx, message):
+    if message not in ctx.technical_issues:
+        ctx.technical_issues.append(message)
+        ctx.notes.append(message)
+
+
+def _fill_deviation(doc, results: list[TechParamResult], ctx: GenContext) -> None:
+    """规范 001 只填原表第一行，偏差明细和风险保留在系统审查记录。"""
+    review_technical_deviation(ctx, results)
+    matches = list(_technical_tables(doc))
+    if len(matches) > 1:
+        _technical_issue(ctx, "发现多张技术偏差表，请核对母版中的重复表格")
+        return
+    if not matches:
+        if M.find_table(doc, ["偏差说明", "偏差事项", "偏差表"], min_hits=1) is not None:
+            _technical_issue(ctx, "技术偏差表列结构与五列格式不一致，请核对原表")
+            return
+        heading = M.find_paragraph(doc, r"技术偏差表")
+        anchor = heading._p if heading is not None else M.last_body_element(doc)
+        if anchor is None:
+            anchor = doc.add_heading("技术偏差表", level=2)._p
+        elif heading is None:
+            anchor = M.insert_heading_after(doc, anchor, "技术偏差表")._p
+        # 母版只有标题和待填标签时，复用原来的标签行。
+        labels = []
+        for node in anchor.itersiblings():
+            if node.tag != qn("w:p"):
+                break
+            p = Paragraph(node, doc._body)
+            if p.text.strip() and not _CAPTION_LABEL.search(p.text):
+                break
+            if _CAPTION_LABEL.search(p.text):
+                labels.append(p)
+                anchor = node
+        if not labels:
+            ctx.technical_labels = technical_fields(ctx)
+            anchor = M.insert_paragraph_after(doc, anchor, technical_caption(ctx.technical_labels))._p
+        table = M.insert_table_after(doc, anchor, TECHNICAL_HEADER, technical_rows())
+        index = 0
+    else:
+        table, index = matches[0]
+    ctx.technical_row_count = len(table.rows)
+    paragraphs = list(_caption_paragraphs(doc, table, index))
+    _fill_caption(paragraphs, ctx)
+    instructions = [p.text for p in paragraphs] + [c.text for r in table.rows for c in M.distinct_cells(r)]
+    if any(re.search(r"逐[条项].{0,6}(?:响应|应答|填写|填报)", M.norm(s)) for s in instructions):
+        message = "技术偏差表含逐条填写要求，请核对固定声明“无偏差”与采购文件的要求。"
+        if message not in ctx.notes:
+            ctx.notes.append(message)
+    target = table.rows[index + 1] if index + 1 < len(table.rows) else None
+    cells = M.distinct_cells(target) if target is not None else []
+    if (len(cells) != 5 or target._tr.xpath('.//w:vMerge | .//w:tbl | ' + M._CELL_PROTECTED)
+            or any(len(c.paragraphs) != 1 or '声明' in c.text for c in cells)):
+        _technical_issue(ctx, "技术偏差表首行缺失、合并或含受保护内容，请核对原表")
+        return
+    for cell, value in zip(cells, TECHNICAL_ROW):
+        if cell.text == value:
+            continue
+        p = cell.paragraphs[0]
+        if p.text:
+            M.fill_paragraph(p, [(_ANY, lambda _, v=value: v)])
+        elif p.runs:
+            p.runs[0].text = value
+        else:
+            p.add_run(value)
+
+
+def technical_deviation_issues(doc, ctx: GenContext) -> list[str]:
+    """在排版和目录处理结束后，从保存的 Word 重新核对目标表及其上方字段。"""
+    if ctx.technical_issues:
+        return list(ctx.technical_issues)
+    matches = list(_technical_tables(doc))
+    if len(matches) != 1:
+        return ["技术偏差表缺失、重复或表头发生变化，请核对技术文件"]
+    table, index = matches[0]
+    issues = []
+    if len(table.rows) != ctx.technical_row_count:
+        issues.append("技术偏差表行数发生变化，请核对留白及声明")
+    row = table.rows[index + 1] if len(table.rows) > index + 1 else None
+    if row is None or tuple(c.text for c in M.distinct_cells(row)) != TECHNICAL_ROW:
+        issues.append("技术偏差表首行与规定的 1｜/｜/｜/｜无偏差 不一致")
+    fields = {}
+    for p in _caption_paragraphs(doc, table, index):
+        for key, start, end in _caption_slots(p.text):
+            fields.setdefault(key, set()).add(p.text[start:end])
+    for key, value in ctx.technical_labels.items():
+        if fields.get(key) != {value}:
+            issues.append(f"技术偏差表{key}与当前项目或所选包不一致，请核对")
+    return issues
 
 
 def _fill_performances(doc, ctx: GenContext) -> None:

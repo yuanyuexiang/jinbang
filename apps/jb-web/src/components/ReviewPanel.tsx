@@ -7,6 +7,7 @@ import { reviewAction, type workbenchControls } from '../projectNavigation'
 
 const LEVEL: Record<string, string> = { 否决: 'red', 扣分: 'orange', 建议: 'blue', 需人工: 'purple' }
 const REASON: Record<string, string> = {
+  technical_conflict: '技术偏差与声明冲突',
   layout_issue: '排版需核对', preparation_incomplete: '资料待确认', plans_unconfirmed: '拟实施响应待确认',
   review_blocked: '有否决风险', placeholders: '有待补充标记', rules_changed: '检查规则已变化',
   inputs_changed: '资料已变化', team_incomplete: '团队安排待完善', confirmation_stale: '确认已失效',

@@ -255,6 +255,7 @@ def _run_generate(task_id: str, project_id: str, profile_name: str, pkg_index: i
                           "pkg_index": pkg_index, "pkg_no": pkg.pkg_no, "profile": profile_name,
                           "product_model": product_model, "input_hash": input_hash,
                           "layout_issues": res.layout_issues,
+                          "technical_conflict": res.technical_conflict,
                           "files": {os.path.basename(path): file_hash(path)
                                     for path in (res.commercial_path, res.technical_path)}})
         pm.set_result(p, "generate", {"todo_count": summary.get("todo_count"), "export_blocked": summary.get("export_blocked"),

@@ -294,6 +294,8 @@ def _export_issues(s, p: Project, a: dict, out_dir: str,
                    loaded: Optional[VersionInputs] = None) -> list[WorkflowIssue]:
     """仅正式导出需要的附加检查。审查、评分和确认响应位置只校验版本来源。"""
     issues = []
+    if a.get("technical_conflict"):
+        issues.append(WorkflowIssue(code="technical_conflict", message=a["technical_conflict"]))
     for filename, messages in a.get("layout_issues", {}).items():
         kind = "商务文件" if "商务文件" in filename else "技术文件"
         issues.extend(WorkflowIssue(code="layout_issue", message=f"{kind} · {msg}") for msg in messages)

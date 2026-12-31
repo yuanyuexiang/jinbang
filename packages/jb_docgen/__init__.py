@@ -5,6 +5,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Optional
 
+import docx
 from jb_kb.models import CompanyProfile, Product
 from jb_kb.selection import approved_profile
 from jb_parser.trm import TRM, PackageTRM
@@ -25,10 +26,11 @@ class GenResult:
     notes: list[str] = field(default_factory=list)          # 母版回退原因等说明
     gap_details: dict = field(default_factory=dict)
     layout_issues: dict[str, list[str]] = field(default_factory=dict)
+    technical_conflict: str = ""
 
     @property
     def export_blocked(self) -> bool:
-        return any(self.docx_todos.values()) or any(self.layout_issues.values())
+        return bool(self.technical_conflict) or any(self.docx_todos.values()) or any(self.layout_issues.values())
 
     def summary(self) -> dict:
         stats = []
@@ -105,7 +107,7 @@ def generate(trm: TRM, pkg: PackageTRM, profile: CompanyProfile, out_dir: str,
     append_team_document(tech, profile)
     append_authorization_document(com, ctx)
     res = GenResult(commercial_path=com, technical_path=tech, todos=ctx.todos, tech_params=results,
-                    mode=mode, notes=ctx.notes)
+                    mode=mode, notes=ctx.notes, technical_conflict=ctx.technical_conflict)
     from .gaps import consolidate_team_gaps
     res.gap_details = {'team': consolidate_team_gaps(tech)}
     from .layout import fit_tables, structural_issues
@@ -114,7 +116,6 @@ def generate(trm: TRM, pkg: PackageTRM, profile: CompanyProfile, out_dir: str,
         fit_tables(path, preserve_source=mode[kind] == "master")
         add_navigation(path)
     if profile.is_demo:
-        import docx
         for path in (com, tech):
             d = docx.Document(path)
             for section in d.sections:
@@ -125,6 +126,9 @@ def generate(trm: TRM, pkg: PackageTRM, profile: CompanyProfile, out_dir: str,
     res.docx_todos = {os.path.basename(com): scan_docx(com), os.path.basename(tech): scan_docx(tech)}
     for kind, path in (("commercial", com), ("technical", tech)):
         issues = structural_issues(path)
+        if kind == "technical":
+            from .master_builder import technical_deviation_issues
+            issues.extend(technical_deviation_issues(docx.Document(path), ctx))
         if master_docx and mode[kind] != "master":
             issues.insert(0, "未能应用采购文件规定的格式，请核对对应的商务或技术格式章节")
         if issues:

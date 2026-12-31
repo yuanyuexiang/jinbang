@@ -322,7 +322,8 @@ def test_local_service_package(tmp_path):
     assert "本企业员工与国家电网公司系统人员关系说明表" not in text
     assert "（八）补充材料" in text and "不适用（一般纳税人）" in text
     assert "商务偏差核对" in d.tables[0].cell(1, 4).text
-    assert "技术偏差核对" in tech.tables[0].cell(1, 4).text
+    assert [c.text for c in tech.tables[0].rows[1].cells] == ["1", "/", "/", "/", "无偏差"]
+    assert any("技术偏差尚未全部核实" in note for note in res.notes)
     assert tech.element.xpath('.//w:instrText[contains(., "JBHeading4")]')
 
 
