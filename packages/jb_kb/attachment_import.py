@@ -11,10 +11,10 @@ from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
 from lxml.etree import XMLSyntaxError
 
-from . import attachments, company_sources, mineru_ocr, ocr_quality
+from . import attachments, company_sources, evidence_fields, mineru_ocr, ocr_quality
 from .mineru_ocr import MinerUError
 from .models import Attachment, CompanyProfile, EvidenceOrigin
-from .text_evidence import read_evidence
+from .text_evidence import cache_review, read_evidence, review_conflict
 
 KINDS = ("registry", "credit", "certificate", "contract", "award", "financial", "test_report")
 MAX_ORIGINAL_BYTES = 30_000_000
@@ -34,10 +34,14 @@ _CREDIT_TITLES = {
 }
 
 
-def _word_text(path: str) -> dict:
+def check_word_size(path: str) -> None:
     with ZipFile(path) as package:
         if sum(part.file_size for part in package.infolist()) > 80_000_000:
             raise ValueError("Word解包后过大")
+
+
+def _word_text(path: str) -> dict:
+    check_word_size(path)
     doc = Document(path)
     lines = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
     for table in doc.tables:
@@ -75,7 +79,7 @@ def _field(lines, labels, *, scanned=False):
     return "", None
 
 
-_REGISTRY_NAME = ("名称", "企业名称", "市场主体名称")
+_REGISTRY_NAME = evidence_fields.REGISTRY_NAMES
 _REGISTRY_LABELS = {
     *_REGISTRY_NAME, "统一社会信用代码", "法定代表人", "住所", "注册地址", "经营范围",
     "成立日期", "成立时间", "类型", "企业类型", "主体类型", "注册资本",
@@ -201,7 +205,7 @@ def _records(kind, lines, body, filename):
             "signed_date": ("合同签订日期", "合同签署日期", "签订日期", "签署日期"),
             "service_scope": ("服务范围", "合同范围"),
         }, ("signed_date",))
-        value, source = _field(lines, ("合同金额", "合同总额", "合同总价"))
+        value, source = _field(lines, evidence_fields.CONTRACT_AMOUNTS)
         amount = company_sources.amount_in_rmb(value)
         if source and amount is not None and amount >= 0:
             values["amount_wan"] = (amount, source)
@@ -213,7 +217,7 @@ def _records(kind, lines, body, filename):
             "award_date": ("公告日期", "发布日期", "中标日期"),
             "award_project_no": ("项目编号", "采购项目编号"),
         }, ("award_date",))
-        value, source = _field(lines, ("中标金额", "成交金额", "中标成交金额"))
+        value, source = _field(lines, evidence_fields.AWARD_AMOUNTS)
         amount = company_sources.amount_in_rmb(value)
         if source and amount is not None and amount >= 0:
             values["award_amount_wan"] = (amount, source)
@@ -222,8 +226,7 @@ def _records(kind, lines, body, filename):
     if kind == "financial":
         values = fields_for({"year": ("会计年度", "报告年度", "审计年度")})
         if values and re.fullmatch(r"(?:19|20)\d{2}年?", values["year"][0]):
-            for key, label in (("revenue_wan", "营业收入"), ("net_profit_wan", "净利润"),
-                               ("asset_wan", "资产总额"), ("liability_wan", "负债总额")):
+            for key, label in evidence_fields.FINANCIAL_AMOUNTS.items():
                 value, source = _field(lines, (label,))
                 amount = company_sources.amount_in_rmb(value)
                 if source and amount is not None:
@@ -263,6 +266,8 @@ def extract(cp: CompanyProfile, attachment: Attachment, kind: str) -> dict:
 
 
 def _extract_pages(pages, filename, kind, cp, attachment_id):
+    if any(page.get('identity_conflict') for page in pages):
+        return {}, [], False
     lines = []
     for page in pages:
         origin = EvidenceOrigin(
@@ -294,17 +299,11 @@ def _extract_pages(pages, filename, kind, cp, attachment_id):
             records = [_record("certificates", "营业执照", {"number": (value, origin)},
                                name="营业执照", cert_type="营业执照")]
     elif cp is not None:
-        labels = {
-            "contract": ("乙方", "乙方名称", "卖方", "供应商"),
-            "award": ("中标供应商名称", "成交供应商名称", "中标单位", "中标成交供应商名称"),
-        }
-        label = labels.get(kind, (
-            "企业名称", "单位名称", "信用主体名称", "主体名称", "机构名称", "编制单位", "被审计单位",
-            "申请单位", "获证组织", "制造商", "生产单位", "委托单位", "受检单位",
-        ))
+        labels = evidence_fields.PARTY_NAMES
+        label = labels.get(kind, evidence_fields.ORGANIZATION_NAMES)
         identity_lines = (_credit_cover(lines) or lines) if kind == "credit" else lines
         names = _matches(identity_lines, label)
-        codes = _matches(identity_lines, ("统一社会信用代码", "统一信用代码"))
+        codes = _matches(identity_lines, evidence_fields.CREDIT_LABELS)
         if (len(names) > 1 or len(codes) > 1 or (names and cp.name not in names)
                 or (codes and cp.credit_code and cp.credit_code not in codes)):
             return {}, [], False
@@ -331,11 +330,15 @@ def extract_original(path: str, filename: str, kind: str, cp: Optional[CompanyPr
         except MinerUError as exc:
             result["notes"].append(str(exc))
         else:
-            if not ocr_quality.issues(text) and ocr_quality.preserves_evidence(first["text"], text):
-                reviewed = [{**first, "text": text}, *(p for p in pages if p["page"] != 1)]
+            if not review_conflict(first, 1, text, result['notes']) and not ocr_quality.issues(text):
+                reviewed = [{**first, 'text': text, 'tier': 'standard', 'reviewed': True}, *(
+                    p for p in pages if p['page'] != 1)]
                 fields, records, _ = _extract_pages(reviewed, filename, kind, cp, attachment_id)
                 if fields or records:
-                    result["notes"].append("第1页字段经 MinerU Standard 复核，请核对原件")
+                    updated = {'pages': reviewed,
+                               'notes': [*result['notes'], '第1页字段经 MinerU Standard 复核，请核对原件']}
+                    cache_review(path, result, updated)
+                    result = updated
     status = "待核对" if fields or records else "需查看原件"
     detail = "已提取可核对的字段" if fields or records else "当前页未取得可唯一匹配的主体和字段"
     return {"fields": fields, "records": records,

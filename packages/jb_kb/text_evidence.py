@@ -14,6 +14,7 @@ from . import mineru_ocr, ocr_quality
 from .mineru_ocr import MinerUError
 
 _IMAGES = {'.png', '.jpg', '.jpeg', '.tif', '.tiff', '.webp', '.bmp'}
+_DEFAULT_PAGES = 12
 
 
 def _pdf_text(source: Path, limit: int) -> list[str]:
@@ -52,6 +53,23 @@ def _header_time(source: Path, number: int) -> str:
         return ocr_quality.first_time(text)
 
 
+def review_conflict(page: dict, number: int, candidate: str, notes: list[str]) -> bool:
+    """只保留原证据。未经确认的主体冲突不能用于导入，冲突页也不能写回缓存。"""
+    lost = ocr_quality.conflicts(page['text'], candidate)
+    if not lost:
+        return False
+    if candidate:
+        if '主体' in lost or '信用代码' in lost:
+            page['identity_conflict'] = True
+        if '页首时刻' in lost:
+            before = ocr_quality.first_time(page['text'])
+            after = ocr_quality.first_time(candidate) or '未读出时刻'
+            notes.append(f'第{number}页页首时刻 {before} 与复核结果 {after} 不一致，已保留原文，请核对原件')
+        else:
+            notes.append(f'第{number}页{"、".join(lost)}存在冲突或缺失，已保留原文，请核对原件')
+    return True
+
+
 def _recognize(source: Path, texts: list[str], numbers: list[int], notes: list[str]) -> tuple[dict, bool]:
     scans = {}
     complete = True
@@ -66,8 +84,11 @@ def _recognize(source: Path, texts: list[str], numbers: list[int], notes: list[s
         text = basic.get(n, '')
         scans[n] = {'text': text, 'method': 'ocr', 'tier': 'basic'}
         native = texts[n - 1].strip()
-        if native and not ocr_quality.garbled(native) and not ocr_quality.preserves_evidence(native, text):
-            scans[n] = {'text': native, 'method': 'text'}
+        original = {'text': native, 'method': 'text'}
+        # 乱码只影响不可辨认的片段，不能取消同页正常金额和主体的保护。
+        if native and review_conflict(original, n, text, notes):
+            scans[n] = original
+            complete = False
             retry.append(n)
         elif ocr_quality.issues(text):
             retry.append(n)
@@ -101,8 +122,13 @@ def _recognize(source: Path, texts: list[str], numbers: list[int], notes: list[s
         for n in retry:
             page = scans[n]
             candidate = standard.get(n, '')
+            if candidate and review_conflict(page, n, candidate, notes):
+                complete = False
+                if page['method'] == 'ocr':
+                    page['reviewed'] = True
+                continue
             if page['method'] == 'text':
-                if not ocr_quality.issues(candidate) and ocr_quality.preserves_evidence(page['text'], candidate):
+                if not ocr_quality.issues(candidate):
                     page.update(text=candidate, method='ocr', tier='standard', reviewed=True)
                 else:
                     notes.append(f'第{n}页 OCR 未能确认原有字段，已保留 PDF 文字层，请核对原件')
@@ -121,8 +147,9 @@ def _recognize(source: Path, texts: list[str], numbers: list[int], notes: list[s
         page = scans[n]
         body = (page['text'] or texts[n - 1]).strip()
         existing = ocr_quality.first_time(body)
-        if existing and existing.rstrip('。，.,') != clock.rstrip('。，.,'):
+        if existing and ocr_quality.normalized_time(existing) != ocr_quality.normalized_time(clock):
             notes.append(f'第{n}页页首复读的 {clock} 与整页识别的 {existing} 不一致，请核对原件')
+            complete = False
             continue
         if not existing:
             page['text'] = f'{clock}\n{body}'.strip()
@@ -131,23 +158,48 @@ def _recognize(source: Path, texts: list[str], numbers: list[int], notes: list[s
     return scans, complete
 
 
+def _cache_path(source: Path, max_pages: int, limit: int) -> Path:
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    backend = os.getenv('MINERU_MODEL_SMALL_BACKEND', 'auto')
+    model = hashlib.sha256(backend.encode()).hexdigest()[:12]
+    suffix = source.suffix.lower()[1:]
+    key = f'v5-mineru-{mineru_ocr.VERSION}-{model}-{digest}-{suffix}-{max_pages}-{limit}.json'
+    return source.parent / '.text-evidence' / key
+
+
+def _save_cache(target: Path, result: dict) -> None:
+    try:
+        target.parent.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', dir=target.parent, delete=False, encoding='utf-8') as output:
+            json.dump(result, output, ensure_ascii=False)
+        os.replace(output.name, target)
+    except OSError:
+        pass
+
+
+def cache_review(path: str, original: dict, reviewed: dict) -> None:
+    """仅提升已完整缓存的同一份证据。不能把超时、冲突或原件变更后的结果当作成功。"""
+    try:
+        target = _cache_path(Path(path).resolve(), _DEFAULT_PAGES, _DEFAULT_PAGES)
+        if json.loads(target.read_text(encoding='utf-8')) == original:
+            _save_cache(target, reviewed)
+    except (OSError, ValueError):
+        pass
+
+
 @mineru_ocr.document_timeout
-def read_evidence(path: str, max_pages: int = 12, ocr_pages: int | None = None) -> dict:
+def read_evidence(path: str, max_pages: int = _DEFAULT_PAGES, ocr_pages: int | None = None) -> dict:
     source = Path(path).resolve()
     suffix = source.suffix.lower()
     if suffix not in _IMAGES and suffix != '.pdf':
         return {'pages': [], 'notes': ['此格式尚未自动读取，请查看原件']}
     limit = max_pages if ocr_pages is None else min(max_pages, ocr_pages)
     try:
-        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        target = _cache_path(source, max_pages, limit)
     except OSError:
         return {'pages': [], 'notes': ['原件不存在或不可读取']}
-    cache = source.parent / '.text-evidence'
-    backend = os.getenv('MINERU_MODEL_SMALL_BACKEND', 'auto')
-    model = hashlib.sha256(backend.encode()).hexdigest()[:12]
-    key = f'v4-mineru-{mineru_ocr.VERSION}-{model}-{digest}-{suffix[1:]}-{max_pages}-{limit}.json'
     try:
-        return json.loads((cache / key).read_text(encoding='utf-8'))
+        return json.loads(target.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         pass
 
@@ -175,11 +227,5 @@ def read_evidence(path: str, max_pages: int = 12, ocr_pages: int | None = None) 
         pages.append({**page, 'page': n, 'text': page['text'].strip()[:12000]})
     result = {'pages': pages, 'notes': notes}
     if pages and complete:
-        try:
-            cache.mkdir(exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode='w', dir=cache, delete=False, encoding='utf-8') as output:
-                json.dump(result, output, ensure_ascii=False)
-            os.replace(output.name, cache / key)
-        except OSError:
-            pass
+        _save_cache(target, result)
     return result

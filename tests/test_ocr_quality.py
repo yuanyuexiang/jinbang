@@ -96,3 +96,31 @@ def test_standard_cannot_rewrite_readable_fields(original, changed):
 
 def test_invalid_seconds_need_review():
     assert DEADLINE in issues(DATE_ONLY + '15:00:68')
+
+
+@pytest.mark.parametrize('original', [
+    '合同金额：38万元\n质保金：5万元',
+    '合同金额：人民币  38万元\n质保金：人民币  5万元',
+    '合同金额：\n38万元\n质保金：\n5万元',
+    '合同总额  人民币 38 万元\n保证金  5 万元',
+    '中标金额 | 38万元\n履约保证金 | 5万元',
+    '营业收入：38万元\n净利润：5万元',
+    '资产总额：38万元\n负债总额：5万元',
+    '合同金额（万元） | 质保金（万元）\n38 | 5',
+])
+def test_quality_upgrade_cannot_exchange_two_amounts(original):
+    swapped = original.replace('38', 'X').replace('5', '38').replace('X', '5')
+    assert choose(original + '\n编号□□□', swapped + '\n编号123') == 'basic'
+    assert choose(original + '\n编号□□□', original + '\n编号123') == 'standard'
+
+
+def test_amount_units_belong_to_their_fields():
+    original = '合同金额（万元）：38\n质保金（元）：5\n编号□□□'
+    assert choose(original, '合同金额（元）：38\n质保金（万元）：5\n编号123') == 'basic'
+    assert choose(original, original.replace('□□□', '123')) == 'standard'
+
+
+def test_subject_roles_and_abbreviated_credit_labels_are_protected():
+    original = '委托单位：甲企业\n受检单位：乙企业'
+    assert choose(original + '\n□□□', '委托单位：乙企业\n受检单位：甲企业') == 'basic'
+    assert choose('统一信用代码：' + CODE + '\n□□□', '统一信用代码：91320100MA12345683') == 'basic'

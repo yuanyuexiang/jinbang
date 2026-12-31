@@ -5,6 +5,7 @@ import re
 import unicodedata
 from collections import Counter
 
+from . import evidence_fields as fields
 from .company_sources import credit_code
 
 DEADLINE = "截止时间缺少日期或时刻"
@@ -19,13 +20,25 @@ _DEADLINE_LABEL = re.compile(r"截止时间(?:\([^()]{1,24}\))?(?:为|是)?(?=[:
 _DATE = r"\d{4}[年./-]\d{1,2}[月./-]\d{1,2}日?"
 _TIME = r"(?:(?:[01]?\d|2[0-3])(?::[0-5]\d(?::[0-5]\d)?|[时点](?:[0-5]?\d分?|整)?)|24:00(?::00)?)(?![\d:])"
 _DEADLINE_VALUE = re.compile(rf"(?:\(北京时间\))?({_DATE})[,|T]?(?:\(北京时间\))?((?:上午|下午)?{_TIME})")
-_AMOUNT = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:亿元|万元|元|%)"
-_CREDIT = re.compile(r"统一社会信用代码(?=[:|A-Za-z0-9]|$)[:|]*([A-Za-z0-9]*)", re.MULTILINE)
+_NUMBER = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+_UNIT = r"(?:亿元|万元|元|%)"
+_AMOUNT = _NUMBER + _UNIT
+_MONEY_LABELS = (*fields.CONTRACT_AMOUNTS, *fields.AWARD_AMOUNTS, *fields.FINANCIAL_AMOUNTS.values(),
+                 '注册资本', '质保金', '履约保证金', '投标保证金', '保证金', '预付款', '尾款',
+                 '不含税最高限价', '含税最高限价', '最高限价', '限价', '金额', '总价', '单价', '报价')
+_MONEY_LABEL = '(?:' + '|'.join(sorted(_MONEY_LABELS, key=len, reverse=True)) + ')'
+_MONEY_HEADER = re.compile(rf'{_MONEY_LABEL}(?:\((?:单位:?)?{_UNIT}\))?')
+_MONEY_FIELD = re.compile(rf'({_MONEY_HEADER.pattern})(?:为|是)?[:|]*(?:(?:人民币|¥)\|*)?'
+                          rf'({_NUMBER})(?:\|*({_UNIT}))?')
+_MONEY_CELL = re.compile(rf'(?:人民币|¥)?({_NUMBER}{_UNIT}?)')
+_CREDIT_LABEL = '(?:' + '|'.join(fields.CREDIT_LABELS) + ')'
+_CREDIT = re.compile(rf"{_CREDIT_LABEL}(?=[:|A-Za-z0-9]|$)[:|]*([A-Za-z0-9]*)", re.MULTILINE)
 _GARBLED_TEXT = re.compile(r"[\ufffd\x00-\x1f\ue000-\uf8ff]|[?□]{3,}|(?:\(cid:\d+\)){2,}")
-_SUBJECT_LABELS = ("名称", "企业名称", "市场主体名称", "乙方名称", "乙方", "供应商", "卖方",
-                   "中标单位", "中标供应商名称", "成交供应商名称", "中标成交供应商名称")
-_SUBJECT = re.compile(r"(?:" + "|".join(r"\s*".join(s) for s in _SUBJECT_LABELS) + r")(?:\s*:|\s+)(.*)")
-_NUMERIC_CELL = re.compile(r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+_SUBJECT_LABELS = (*fields.REGISTRY_NAMES, *fields.ORGANIZATION_NAMES,
+                   *(label for labels in fields.PARTY_NAMES.values() for label in labels))
+_SUBJECT = re.compile(r"(" + "|".join(r"\s*".join(s) for s in sorted(_SUBJECT_LABELS, key=len, reverse=True))
+                      + r")(?:\s*:|\s+|$)(.*)")
+_NUMERIC_CELL = re.compile(_NUMBER)
 
 
 def garbled(text: str) -> bool:
@@ -35,7 +48,7 @@ def garbled(text: str) -> bool:
 def _codes(text: str) -> list[str]:
     # 标签可与代码分行，但下一行的英文、编号不能成为代码的一部分。
     value = '\n'.join(_compact(line) for line in text.splitlines() if line.strip())
-    value = re.sub(r'(统一社会信用代码[:|]*)\n(?=[A-Za-z0-9])', r'\1', value)
+    value = re.sub(rf'({_CREDIT_LABEL}[:|]*)\n(?=[A-Za-z0-9])', r'\1', value)
     codes = []
     for raw in _CREDIT.findall(value):
         try:
@@ -45,35 +58,52 @@ def _codes(text: str) -> list[str]:
     return codes
 
 
-def _protected(text: str) -> Counter[str]:
-    """核对金额与日期的完整值，避免把 152 万误认为保留了 52 万。"""
+def _protected(text: str) -> Counter[tuple[str, str]]:
+    """保留完整值和业务字段的对应关系，不能用同页另一个字段的值抵消冲突。"""
     value = _compact(text)
-    tokens = Counter(s.replace(',', '') for s in re.findall(rf"(?<![\d.])(?:{_DATE}|{_AMOUNT})", value))
+    tokens = Counter()
+    for match in re.finditer(rf"(?<![\d.])(?P<日期>{_DATE})|(?<![\d.])(?P<金额>{_AMOUNT})", value):
+        tokens[match.lastgroup, match[0].replace(',', '')] += 1
     money_table = re.search(r'限价|金额|总价|单价|报价|[亿万]元', value)
+    columns = {}
     for line in unicodedata.normalize('NFKC', text).splitlines():
-        cells = re.split(r'\s{2,}|[\t|]', line.strip())
+        cells = re.split(r'\s{2,}|[\t|]', line.strip().strip('|'))
+        compact = [_compact(c) for c in cells]
+        inline = _MONEY_FIELD.findall('|'.join(compact))
+        for label, number, unit in inline:
+            tokens['金额', label + ':' + number.replace(',', '') + unit] += 1
+        # 表头可标单位，也可能是单独一行的“合同金额：”。不能把横排键值对当成表头。
+        headers = {i: c.rstrip(':') for i, c in enumerate(compact) if _MONEY_HEADER.fullmatch(c.rstrip(':'))}
+        amounts = {i: m[1] for i, c in enumerate(compact) if (m := _MONEY_CELL.fullmatch(c))}
+        if headers and not amounts and not inline:
+            columns = headers
+        elif inline or (not amounts and not re.fullmatch(r'[|:\s-]*', line)):
+            columns = {}
+        for i in columns.keys() & amounts.keys():
+            tokens['金额', columns[i] + ':' + amounts[i].replace(',', '')] += 1
         for i, cell in enumerate(cells):
             match = _SUBJECT.fullmatch(cell.strip())
-            if match or _compact(cell) in _SUBJECT_LABELS:
-                raw = match[1] if match else ''
+            if match:
+                raw = match[2]
                 if not raw.strip() and i + 1 < len(cells):
                     raw = cells[i + 1]
                 if raw.strip() and not garbled(raw):
-                    tokens['主体' + _compact(raw)] += 1
-            # 以表头标单位的金额在数据行里只有数字，保留单元格边界。
+                    tokens['主体', _compact(match[1]) + ':' + _compact(raw)] += 1
             if money_table and _NUMERIC_CELL.fullmatch(cell.strip()):
-                tokens['数值' + cell.strip().replace(',', '')] += 1
+                tokens['金额', cell.strip().replace(',', '')] += 1
     for label in _DEADLINE_LABEL.finditer(value):
-        tokens["截止时间"] += 1
+        tokens['截止时间', '标签'] += 1
         if match := _DEADLINE_VALUE.match(value, label.end()):
-            tokens[f"截止时间{match[1]} {match[2]}"] += 1
+            tokens['截止时间', f'{match[1]} {match[2]}'] += 1
+    if clock := first_time(text):
+        tokens['页首时刻', normalized_time(clock)] += 1
     for start, end in _SCORE_RANGE.findall(value):
-        tokens[f"评分起点{start}"] += 1
+        tokens['评分区间', start] += 1
         if end:
-            tokens[f"评分区间{start}至{end}"] += 1
+            tokens['评分区间', f'{start}至{end}'] += 1
     codes = _codes(text)
-    tokens["统一社会信用代码"] = len(codes)
-    tokens.update(code for code in codes if code)
+    tokens['信用代码', '标签'] = len(codes)
+    tokens.update(('信用代码', code) for code in codes if code)
     return tokens
 
 
@@ -82,7 +112,12 @@ def _compact(text: str) -> str:
 
 
 def preserves_evidence(original: str, candidate: str) -> bool:
-    return not (_protected(original) - _protected(candidate))
+    return not conflicts(original, candidate)
+
+
+def conflicts(original: str, candidate: str) -> list[str]:
+    missing = _protected(original) - _protected(candidate)
+    return sorted({kind for kind, _ in missing})
 
 
 def issues(text: str) -> list[str]:
@@ -135,3 +170,7 @@ def ends_with_deadline(text: str) -> bool:
 def first_time(text: str) -> str:
     first = text.strip().partition('\n')[0].strip()
     return first if _HEAD_TIME.fullmatch(_compact(first)) else ''
+
+
+def normalized_time(text: str) -> str:
+    return _compact(text).rstrip('。.,')

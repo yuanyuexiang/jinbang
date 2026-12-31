@@ -271,6 +271,82 @@ def test_conflicting_header_times_are_flagged(sample, monkeypatch):
     monkeypatch.setattr(text_evidence, '_header_time', lambda *args: '15:00。')
     result = read_evidence(sample)
     assert any('15:00' in note and '16:00' in note and '不一致' in note for note in result['notes'])
+    assert not (sample.parent / '.text-evidence').exists()
+
+
+def test_basic_header_time_cannot_change_in_whole_page_review(sample, monkeypatch):
+    calls = simulate(monkeypatch, ['', ''], {1: DEADLINE, 2: '15:00。\n编号□□□'},
+                     {2: '16:00。\n编号123'})
+    result = read_evidence(sample)
+    assert result['pages'][0]['text'] == DEADLINE
+    assert result['pages'][1]['text'].startswith('15:00')
+    assert any('15:00' in x and '16:00' in x and '不一致' in x for x in result['notes'])
+    read_evidence(sample)
+    assert calls == [('basic', [1, 2]), ('standard', [2])] * 2
+
+
+def test_contract_preview_rejects_swapped_amounts_and_reports_conflict(sample, monkeypatch):
+    cp = attachment_import.CompanyProfile(name='甲企业')
+    header = '服务合同\n乙方：甲企业\n项目名称：合成项目\n'
+    basic = header + '合同金额：38万元\n质保金：5万元\n编号□□□'
+    standard = header + '合同金额：5万元\n质保金：38万元\n编号123'
+    simulate(monkeypatch, [''], {1: basic}, {1: standard})
+    result = attachment_import.extract_original(str(sample), '合同.pdf', 'contract', cp)
+    record, = result['records']
+    assert record['data']['amount_wan'] == 38
+    assert record['field_origins']['amount_wan'].excerpt == '合同金额：38万元'
+    assert '金额' in result['checks'][0]['detail'] and '冲突' in result['checks'][0]['detail']
+    assert not (sample.parent / '.text-evidence').exists()
+
+
+def test_garbled_footer_does_not_invalidate_readable_native_fields(sample, monkeypatch):
+    original = '服务合同\n乙方：甲企业\n项目名称：合成项目\n合同金额：38万元'
+    calls = simulate(monkeypatch, [original + '\n\ufffd'], {1: original.replace('38', '88')},
+                     {1: original.replace('38', '98')})
+    result = attachment_import.extract_original(str(sample), '合同.pdf', 'contract',
+                                                attachment_import.CompanyProfile(name='甲企业'))
+    assert result['records'][0]['data']['amount_wan'] == 38
+    assert '金额' in result['checks'][0]['detail']
+    assert calls == [('basic', [1]), ('standard', [1])]
+
+
+@pytest.mark.parametrize('label', ['单位名称', '获证组织', '被审计单位', '受检单位', '生产单位', '委托单位'])
+def test_subject_disagreement_blocks_both_companies(sample, monkeypatch, label):
+    basic = f'资质证书\n{label}：乙企业\n证书编号：Z-001\n编号□□□'
+    standard = basic.replace('乙企业', '甲企业').replace('□□□', '123')
+    simulate(monkeypatch, [''], {1: basic}, {1: standard})
+    for name in ['甲企业', '乙企业']:
+        result = attachment_import.extract_original(str(sample), '证书.pdf', 'certificate',
+                                                    attachment_import.CompanyProfile(name=name))
+        assert not result['records'] and not result['fields']
+        assert '主体' in result['checks'][0]['detail']
+
+
+def test_missing_field_review_promotes_only_successful_evidence(sample, monkeypatch):
+    basic = '服务合同\n乙方：甲企业\n合同金额：38万元'
+    standard = basic + '\n项目名称：复核补全'
+    calls = simulate(monkeypatch, ['', NATIVE], {1: basic}, {1: standard})
+    cp = attachment_import.CompanyProfile(name='甲企业')
+    for aid in ['first', 'second']:
+        result = attachment_import.extract_original(str(sample), '合同.pdf', 'contract', cp, aid)
+        record, = result['records']
+        assert record['data']['project'] == '复核补全'
+        assert record['origin'].attachment_id == aid
+        assert 'Standard' in result['checks'][0]['detail']
+    first, second = read_evidence(sample)['pages']
+    assert first['text'] == standard and first['tier'] == 'standard' and first['reviewed']
+    assert second == {'text': NATIVE, 'method': 'text', 'page': 2}
+    assert calls == [('basic', [1]), ('standard', [1])]
+
+
+def test_conflicting_field_review_cannot_poison_basic_cache(sample, monkeypatch):
+    basic = '服务合同\n乙方：甲企业\n合同金额：38万元\n质保金：5万元'
+    standard = '服务合同\n乙方：甲企业\n合同金额：5万元\n质保金：38万元\n项目名称：合成项目'
+    simulate(monkeypatch, [''], {1: basic}, {1: standard})
+    result = attachment_import.extract_original(str(sample), '合同.pdf', 'contract',
+                                                attachment_import.CompanyProfile(name='甲企业'))
+    assert not result['records'] and '金额' in result['checks'][0]['detail']
+    assert read_evidence(sample)['pages'][0]['text'] == basic
 
 
 def test_table_line_break_does_not_concatenate_numbers():
