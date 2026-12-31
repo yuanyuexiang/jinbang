@@ -43,8 +43,13 @@ def collect_evidence(s, cp, kind, item_id=''):
         result = read_evidence(attachments.absolute_path(attachment))
         unreadable.extend(attachment.filename + '：' + note for note in result['notes'])
         for page in result['pages']:
+            method = page['method']
+            if page.get('tier'):
+                method = 'MinerU ' + page['tier'].title()
+                if page.get('header_tier'):
+                    method += '，页首经 Standard 复核'
             evidence.append({'id': f"attachment-{attachment.id}-p{page['page']}",
-                             'title': f"{attachment.filename} 第{page['page']}页（{page['method']}）",
+                             'title': f"{attachment.filename} 第{page['page']}页（{method}）",
                              'text': page['text'], 'attachment_id': attachment.id,
                              'person_ids': [person.id for person in records
                                             if kind == 'team' and attachment.id in person.attachments]})

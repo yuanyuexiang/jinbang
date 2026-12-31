@@ -26,3 +26,6 @@ FF17-229_完整采购文件_45448451399109576/
 GOOD/
 BAD/
 客户相关/*
+
+# Independent local MinerU runtime and model files
+.venv-mineru/

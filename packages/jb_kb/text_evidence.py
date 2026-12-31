@@ -1,108 +1,185 @@
-"""本地附件文字证据：逐页文本、扫描页 OCR、按内容缓存及明确覆盖范围。"""
+"""本地附件文字证据。保留原始页码，仅对缺少文字的页面调用本地 MinerU。"""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-import re
 import subprocess
 import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from . import mineru_ocr, ocr_quality
+from .mineru_ocr import MinerUError
 
-def registry_ocr(path: str) -> Iterator[str]:
-    """Read the first page of a scanned registration original at alternate orientations."""
-    source = Path(path)
-    with tempfile.TemporaryDirectory(prefix='jb-registry-ocr-') as folder:
-        target = Path(folder) / 'registry'
+_IMAGES = {'.png', '.jpg', '.jpeg', '.tif', '.tiff', '.webp', '.bmp'}
+
+
+def _pdf_text(source: Path, limit: int) -> list[str]:
+    try:
+        result = subprocess.run(['pdftotext', '-f', '1', '-l', str(limit), '-layout', str(source), '-'],
+                                capture_output=True, text=True, check=True, timeout=25)
+    except FileNotFoundError:
+        # 本地开发环境可使用与扫描页预览相同的可选后端。
+        import pymupdf
+        with pymupdf.open(source) as pdf:
+            return [pdf[i].get_text(sort=True) for i in range(min(len(pdf), limit))]
+    texts = result.stdout.split('\f')
+    if len(texts) > 1 and not texts[-1].strip():
+        texts.pop()
+    return texts
+
+
+def _header_time(source: Path, number: int) -> str:
+    """单独复读下页顶部，避免跨页时刻被整页版面分析当成页眉忽略。"""
+    with tempfile.TemporaryDirectory(prefix='jb-header-') as folder:
+        target = Path(folder) / 'header.png'
         try:
-            if source.suffix.lower() == '.pdf':
-                subprocess.run(['pdftoppm', '-f', '1', '-l', '1', '-r', '200', '-singlefile',
-                                '-png', str(source), str(target)], check=True,
-                               capture_output=True, timeout=20)
-                source = target.with_suffix('.png')
-            with Image.open(source) as image:
-                upright = ImageOps.exif_transpose(image)
-                for angle in (270, 90, 0, 180):
-                    page = target.with_name('rotated.png')
-                    upright.rotate(angle, expand=True).save(page)
-                    cmd = ['tesseract', str(page), 'stdout', '-l', 'chi_sim+eng', '--psm']
-                    text = subprocess.run([*cmd, '3'], capture_output=True, text=True,
-                                          timeout=12).stdout
-                    normalized = re.sub(r'\s+', '', text)
-                    if '统一社会信用代码' not in normalized or '名称' not in normalized:
-                        continue
-                    if '营业执照' not in normalized:
-                        sparse = subprocess.run([*cmd, '11'], capture_output=True, text=True,
-                                                timeout=12).stdout
-                        heading = next((line for line in sparse.splitlines()
-                                        if '营业执照' in re.sub(r'\s+', '', line)), '')
-                        text = f'{heading}\n{text}'
-                    yield text[:12000]
-        except (OSError, ValueError, Image.DecompressionBombError, subprocess.SubprocessError):
-            return
+            subprocess.run(['pdftoppm', '-f', str(number), '-l', str(number), '-singlefile',
+                            '-scale-to', '1800', '-png', str(source), str(target.with_suffix(''))],
+                           capture_output=True, check=True, timeout=20)
+        except FileNotFoundError:
+            import pymupdf
+            with pymupdf.open(source) as doc:
+                page = doc[number - 1]
+                zoom = 1800 / max(page.rect.width, page.rect.height)
+                page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom)).save(target)
+        with Image.open(target) as image:
+            strip = image.crop((0, 0, image.width, round(image.height * .12)))
+        ImageOps.expand(strip, border=30, fill='white').save(target)
+        text = mineru_ocr.recognize(target, [1], 'standard').get(1, '')
+        return ocr_quality.first_time(text)
 
 
-def read_evidence(path: str, max_pages: int = 12, ocr_pages: int = 4) -> dict:
-    source = Path(path)
+def _recognize(source: Path, texts: list[str], numbers: list[int], notes: list[str]) -> tuple[dict, bool]:
+    scans = {}
+    complete = True
+    try:
+        basic = mineru_ocr.recognize(source, numbers, 'basic')
+    except MinerUError as exc:
+        basic = {}
+        complete = False
+        notes.append(str(exc))
+    retry = []
+    for n in numbers:
+        text = basic.get(n, '')
+        scans[n] = {'text': text, 'method': 'ocr', 'tier': 'basic'}
+        native = texts[n - 1].strip()
+        if native and not ocr_quality.garbled(native) and not ocr_quality.preserves_evidence(native, text):
+            scans[n] = {'text': native, 'method': 'text'}
+            retry.append(n)
+        elif ocr_quality.issues(text):
+            retry.append(n)
+
+    # 只检查实际相邻页。即使复读成功，时刻也只能归在下一页。
+    headers = {}
+    for n in retry.copy():
+        if (n >= len(texts) or scans[n]['method'] != 'ocr'
+                or not ocr_quality.ends_with_deadline(basic.get(n, ''))):
+            continue
+        following = (scans.get(n + 1, {}).get('text') or texts[n]).strip()
+        clock = ocr_quality.first_time(following)
+        if not clock and n + 1 in scans:
+            try:
+                clock = _header_time(source, n + 1)
+            except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                clock = ''
+                complete = False
+            if clock:
+                headers[n + 1] = clock
+        if clock and not ocr_quality.issues(basic[n] + clock):
+            retry.remove(n)
+
+    if retry:
+        try:
+            standard = mineru_ocr.recognize(source, retry, 'standard')
+        except MinerUError as exc:
+            standard = {}
+            notes.append(str(exc))
+            complete = False
+        for n in retry:
+            page = scans[n]
+            candidate = standard.get(n, '')
+            if page['method'] == 'text':
+                if not ocr_quality.issues(candidate) and ocr_quality.preserves_evidence(page['text'], candidate):
+                    page.update(text=candidate, method='ocr', tier='standard', reviewed=True)
+                else:
+                    notes.append(f'第{n}页 OCR 未能确认原有字段，已保留 PDF 文字层，请核对原件')
+                if not candidate:
+                    complete = False
+                continue
+            page['reviewed'] = True
+            if ocr_quality.choose(page['text'], candidate) == 'standard':
+                page.update(text=candidate, tier='standard')
+            reasons = ocr_quality.issues(page['text'])
+            if reasons:
+                notes.append(f"第{n}页{'、'.join(reasons)}，请核对原件")
+            if not candidate:
+                complete = False
+    for n, clock in headers.items():
+        page = scans[n]
+        body = (page['text'] or texts[n - 1]).strip()
+        existing = ocr_quality.first_time(body)
+        if existing and existing.rstrip('。，.,') != clock.rstrip('。，.,'):
+            notes.append(f'第{n}页页首复读的 {clock} 与整页识别的 {existing} 不一致，请核对原件')
+            continue
+        if not existing:
+            page['text'] = f'{clock}\n{body}'.strip()
+            page['header_tier'] = 'standard'
+        notes.append(f'第{n}页页首经 MinerU Standard 复读得到 {clock.rstrip("。，.,")}，请与第{n - 1}页截止日期一起核对')
+    return scans, complete
+
+
+@mineru_ocr.document_timeout
+def read_evidence(path: str, max_pages: int = 12, ocr_pages: int | None = None) -> dict:
+    source = Path(path).resolve()
+    suffix = source.suffix.lower()
+    if suffix not in _IMAGES and suffix != '.pdf':
+        return {'pages': [], 'notes': ['此格式尚未自动读取，请查看原件']}
+    limit = max_pages if ocr_pages is None else min(max_pages, ocr_pages)
     try:
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
     except OSError:
         return {'pages': [], 'notes': ['原件不存在或不可读取']}
     cache = source.parent / '.text-evidence'
-    key = f'v1-{digest}-{max_pages}-{ocr_pages}.json'
+    backend = os.getenv('MINERU_MODEL_SMALL_BACKEND', 'auto')
+    model = hashlib.sha256(backend.encode()).hexdigest()[:12]
+    key = f'v4-mineru-{mineru_ocr.VERSION}-{model}-{digest}-{suffix[1:]}-{max_pages}-{limit}.json'
     try:
-        return json.loads((cache / key).read_text())
+        return json.loads((cache / key).read_text(encoding='utf-8'))
     except (OSError, ValueError):
         pass
+
     pages, notes = [], []
-    with tempfile.TemporaryDirectory(prefix='jb-evidence-') as folder:
-        try:
-            suffix = source.suffix.lower()
-            if suffix == '.pdf':
-                proc = subprocess.run(['pdftotext', '-f', '1', '-l', str(max_pages), '-layout',
-                                       str(source), '-'], capture_output=True, text=True, timeout=25)
-                if proc.returncode:
-                    raise ValueError('PDF文本读取失败')
-                texts = proc.stdout.split('\f')
-                if texts and not texts[-1].strip():
-                    texts.pop()
-                notes.append(f'文本覆盖前{max_pages}页；扫描页OCR最多前{ocr_pages}页，后续页未核验')
-            elif suffix in ('.png', '.jpg', '.jpeg', '.tif', '.tiff', '.webp'):
-                texts = ['']
-            else:
-                return {'pages': [], 'notes': ['此格式尚未自动读取，请查看原件']}
-            for number, value in enumerate(texts[:max_pages], 1):
-                mode = 'text'
-                if len(value.strip()) < 25 and number <= ocr_pages:
-                    image = str(source)
-                    if suffix == '.pdf':
-                        prefix = str(Path(folder) / f'page-{number}')
-                        subprocess.run(['pdftoppm', '-f', str(number), '-l', str(number), '-r', '150',
-                                        '-singlefile', '-png', str(source), prefix],
-                                       capture_output=True, check=True, timeout=30)
-                        image = prefix + '.png'
-                    proc = subprocess.run(['tesseract', image, 'stdout', '-l', 'chi_sim+eng'],
-                                          capture_output=True, text=True, timeout=45)
-                    if proc.returncode:
-                        notes.append(f'第{number}页OCR失败，需查看原件')
-                    else:
-                        value, mode = proc.stdout, 'ocr'
-                if value.strip():
-                    pages.append({'page': number, 'text': value.strip()[:12000], 'method': mode})
-                else:
-                    notes.append(f'第{number}页未获得可读文字')
-        except (OSError, ValueError, subprocess.SubprocessError):
-            notes.append('读取或OCR未完成，请查看原件；不据此判定资料缺失')
-    result = {'pages': pages, 'notes': notes}
     try:
-        cache.mkdir(exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode='w', dir=cache, delete=False) as output:
-            json.dump(result, output, ensure_ascii=False)
-        os.replace(output.name, cache / key)
-    except OSError:
-        pass
+        texts = _pdf_text(source, max_pages + 1) if suffix == '.pdf' else ['']
+    except (OSError, ImportError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return {'pages': [], 'notes': ['PDF 文字层读取失败，请检查原件及本地 PDF 工具']}
+    if len(texts) > max_pages:
+        notes.append(f'仅处理前{max_pages}页，后续页未核验')
+    texts = texts[:max_pages]
+    numbers = [n for n, text in enumerate(texts, 1)
+               if n <= limit and (len(text.strip()) < 25 or ocr_quality.garbled(text))]
+    scans, complete = _recognize(source, texts, numbers, notes) if numbers else ({}, True)
+    for n, text in enumerate(texts, 1):
+        page = scans.get(n, {})
+        if not page.get('text') and text.strip():
+            page = {'text': text, 'method': 'text'}
+        if not page.get('text'):
+            if n not in scans:
+                notes.append(f'第{n}页超出 OCR 范围，未核验')
+            continue
+        if len(page['text']) > 12000:
+            notes.append(f'第{n}页仅保留前 12000 字，请核对原件')
+        pages.append({**page, 'page': n, 'text': page['text'].strip()[:12000]})
+    result = {'pages': pages, 'notes': notes}
+    if pages and complete:
+        try:
+            cache.mkdir(exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode='w', dir=cache, delete=False, encoding='utf-8') as output:
+                json.dump(result, output, ensure_ascii=False)
+            os.replace(output.name, cache / key)
+        except OSError:
+            pass
     return result

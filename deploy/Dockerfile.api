@@ -2,16 +2,33 @@ FROM python:3.11-slim
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-# 扫描件 OCR、RAR 规范只读解包和 Word 97 规范转换。API 原文预览与 worker 共用。
+# API 和 worker 共用 Poppler、解包和 Word 97 转换工具。
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    poppler-utils tesseract-ocr tesseract-ocr-chi-sim libarchive-tools libreoffice-writer-nogui \
-    && rm -rf /var/lib/apt/lists/*
+    poppler-utils libarchive-tools libreoffice-writer-nogui libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m appuser && mkdir -p /data/uploads && chown appuser /data/uploads
+
+# 独立安装 OCR 依赖，应用代码更新时可复用模型层。Standard 包含 Basic 需要的小模型。
+ENV JB_MINERU_BIN=/opt/mineru/bin/mineru-kit \
+    MINERU_HOME=/home/appuser/.mineru \
+    MINERU_MODEL_SMALL_BACKEND=onnx MINERU_MODEL_ONNX_DEVICE=cpu \
+    MINERU_MODEL_VLM_ENGINE=llama-cpp \
+    MINERU_TELEMETRY_DISABLED=1 MINERU_UPDATE_CHECK_ENABLED=false HF_HUB_DISABLE_TELEMETRY=1
+RUN python -m venv /opt/mineru \
+    && /opt/mineru/bin/pip install -i "${PIP_INDEX_URL}" 'mineru==4.5.7'
+USER appuser
+ARG MINERU_DOWNLOAD_SOURCE=auto
+RUN "$JB_MINERU_BIN" models download --tier standard --source "$MINERU_DOWNLOAD_SOURCE"
+ENV MINERU_MODEL_SOURCE=local HF_HUB_OFFLINE=1
+RUN --network=none "$JB_MINERU_BIN" models verify --tier standard
+
+USER root
 COPY pyproject.toml .
 COPY packages/ packages/
 COPY apps/jb_api/ apps/jb_api/
 COPY deploy/alembic.ini deploy/alembic.ini
 COPY deploy/alembic/ deploy/alembic/
-RUN pip install -i ${PIP_INDEX_URL} ".[pg,worker]" && useradd -m appuser && mkdir -p /data/uploads && chown appuser /data/uploads
+RUN pip install -i "${PIP_INDEX_URL}" ".[pg,worker]"
 USER appuser
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health')"

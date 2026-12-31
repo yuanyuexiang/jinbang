@@ -133,6 +133,7 @@ export default function CompanyEnrichment({ company = '', initialKind = '', init
         <div className="ant-upload-drag-icon"><InboxOutlined /></div>
         <p className="ant-upload-text">{busy === 'upload' ? '正在识别原件' : company ? '点击或拖入原件' : '点击或拖入营业执照或登记报告'}</p>
         <p className="ant-upload-hint">支持 PDF、图片或 Word，单份不超过 30 MB</p>
+        <p className="ant-upload-hint">扫描件由本地 MinerU 识别，PDF 最多读取前 12 页</p>
       </Upload.Dragger>
       {(relatedSources.length > 0 || onManual) && <Space wrap size={[12, 4]}>
         {relatedSources.length > 0 && <Typography.Text type="secondary">缺少原件？前往</Typography.Text>}

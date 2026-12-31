@@ -45,8 +45,39 @@ API、worker、PostgreSQL 和 Redis 使用 Compose 内部网络；
 
 ## 发布过程
 
-企业资料通过官方公开查询入口和原件导入补全。原件识别使用 API 镜像内的 Poppler 和 Tesseract。
+企业资料通过官方公开查询入口和原件导入补全。API 和 worker 共用一个镜像。Poppler 提取 PDF 文字层，
+扫描页和图片由本地 MinerU 4.5.7 Basic 识别，识别失败或质量检查发现问题时再调用 Standard。
 导入企业登记原件前先预览候选字段，确认创建时再保存档案和附件。
+
+### 本地 OCR 运行环境
+
+镜像将 MinerU 安装在独立的 `/opt/mineru` 环境，`JB_MINERU_BIN` 指向其中的 `mineru-kit`。
+构建时以应用用户下载 ONNX 小模型和 llama.cpp 视觉模型，断网校验后保存在镜像内的
+`/home/appuser/.mineru`。首次构建需要访问模型仓库。本地 Linux arm64 镜像中的模型文件约占 1.6 GiB，
+独立 Python 环境约占 687 MiB。Standard 处理密集表格时占用更多 CPU 和内存，调高 worker 并发前请在目标主机测量峰值。
+运行时使用本地模型并关闭遥测和更新检查。不要用空卷覆盖 `MINERU_HOME`。
+
+模型来源默认为自动选择。若构建网络只能访问 ModelScope，可在仓库根目录执行以下命令。
+
+```bash
+docker compose build --build-arg MINERU_DOWNLOAD_SOURCE=modelscope jb-api jb-worker
+```
+
+可在已启动的服务内独立校验两档模型。以下命令适用于本地 Compose，生产环境请使用对应的发布配置。
+
+```bash
+docker compose exec jb-api sh -c '"$JB_MINERU_BIN" models verify --tier standard'
+docker compose exec jb-worker sh -c '"$JB_MINERU_BIN" models verify --tier standard'
+```
+
+Standard 的校验同时覆盖 Basic 所用的小模型。若校验失败，请检查镜像构建日志、模型目录和文件权限。
+向第三方提供在线服务时请在产品界面或公开文档中显著标明使用 MinerU。商用门槛和分发要求见
+[MinerU 许可协议](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md)，以对应安装包附带的版本为准。
+镜像包含 [ONNX 小模型](https://www.modelscope.cn/models/OpenDataLab/MinerU-4.5_models_onnx)
+和 [MinerU2.5-Pro 的 GGUF 量化权重](https://www.modelscope.cn/models/jinzhenj/MinerU2.5-Pro-2605-1.2B-GGUF)。
+向客户分发镜像前请核实第三方 GGUF 量化权重的再分发授权，并保留软件、模型及依赖的许可和版权声明。
+
+### 发布与校验
 
 CI 完整通过 → 在 GitHub Linux runner 构建 amd64 镜像 → 将应用和依赖镜像推送阿里云 ACR →
 SSH 上传本次 Compose 和镜像引用 → 从 ACR 拉取镜像 → 停止 API/worker → 备份数据库 → 执行 Alembic →

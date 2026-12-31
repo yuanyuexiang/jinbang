@@ -56,6 +56,27 @@ API 和 worker 镜像已包含这两项。Debian 可安装 `libarchive-tools lib
 命名约定：Python 包用 snake_case（`jb_api`、`jb_parser`），npm 工程用 kebab-case（`jb-web`）——
 分别遵循各生态惯例，属有意为之。
 
+## 本地扫描件识别
+
+企业资料导入和生成前的附件检索使用本地 MinerU 4.5.7。Docker 镜像已包含运行环境和模型，见[部署说明](deploy/README.md)。
+在 macOS 上直接运行后端时，可从仓库根目录安装独立环境。下载模型需要联网，识别可离线运行。
+
+```bash
+brew install python@3.12 poppler
+python3.12 -m venv .venv-mineru
+.venv-mineru/bin/python -m pip install 'mineru==4.5.7'
+export MINERU_HOME="$PWD/.venv-mineru/models-home" MINERU_TELEMETRY_DISABLED=1
+.venv-mineru/bin/mineru-kit models download --tier standard --source modelscope
+.venv-mineru/bin/mineru-kit models verify --tier standard
+```
+
+Standard 的模型包覆盖 Basic 所需模型。后端自动使用上述目录。自定义安装时请在启动后端和 worker 前设置
+`JB_MINERU_BIN` 指向 `mineru-kit`，设置 `MINERU_HOME` 指向模型根目录。
+
+PDF 默认读取前 12 页，优先提取文字层。图片和文字过少的页面先用 Basic，识别失败、乱码、评分区间或截止时间残缺、信用代码校验失败时用 Standard 复核。企业原件未提取到必填字段时还会检查扫描首页。结果保留来源页码，金额、时刻和企业信息请对照原件核实。
+
+对外提供在线服务时请显著标明使用 MinerU。商用条件见 [MinerU 许可](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md)，向客户分发含权重的镜像前还需核实所用量化模型的再分发授权。
+
 ## GitHub Actions
 
 `.github/workflows/ci.yml` 在 push、pull request 和手动触发时运行：

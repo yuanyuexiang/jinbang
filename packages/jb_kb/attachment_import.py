@@ -11,9 +11,10 @@ from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
 from lxml.etree import XMLSyntaxError
 
-from . import attachments, company_sources
+from . import attachments, company_sources, mineru_ocr, ocr_quality
+from .mineru_ocr import MinerUError
 from .models import Attachment, CompanyProfile, EvidenceOrigin
-from .text_evidence import read_evidence, registry_ocr
+from .text_evidence import read_evidence
 
 KINDS = ("registry", "credit", "certificate", "contract", "award", "financial", "test_report")
 MAX_ORIGINAL_BYTES = 30_000_000
@@ -52,7 +53,7 @@ def _word_text(path: str) -> dict:
             "notes": ["已读取 Word 文本和表格，内嵌扫描图片请用原始 PDF 或图片识别"]}
 
 
-def _field(lines, labels, *, scanned=False):
+def _matches(lines, labels, *, scanned=False):
     names = [r"\s*".join(map(re.escape, label)) if scanned else re.escape(label) for label in labels]
     separator = r"[ \t]+" if scanned else r"[ \t]{2,}"
     pattern = re.compile(rf"^\s*(?:{'|'.join(names)})(?:\s*[：:|]\s*|{separator})(.+?)\s*$")
@@ -63,40 +64,71 @@ def _field(lines, labels, *, scanned=False):
             value = match.group(1).strip()
             if value:
                 matches.setdefault(value, (source, line))
+    return matches
+
+
+def _field(lines, labels, *, scanned=False):
+    matches = _matches(lines, labels, scanned=scanned)
     if len(matches) == 1:
         value, (source, line) = next(iter(matches.items()))
         return value, source.model_copy(update={"excerpt": line[:500]})
     return "", None
 
 
-def _registry(cp, lines, *, scanned=False):
+_REGISTRY_NAME = ("名称", "企业名称", "市场主体名称")
+_REGISTRY_LABELS = {
+    *_REGISTRY_NAME, "统一社会信用代码", "法定代表人", "住所", "注册地址", "经营范围",
+    "成立日期", "成立时间", "类型", "企业类型", "主体类型", "注册资本",
+}
+_REGISTRY_SPLIT = re.compile(r"[ \t]{2,}(?=(?:" + "|".join(
+    r"[ \t]*".join(label) for label in sorted(_REGISTRY_LABELS)
+) + r")(?:[ \t]*[：:]|[ \t]+))")
+
+
+def _registry_rows(text):
+    """同一行可能有多组字段，只有标签均匹配时才按表格列拆分。"""
+    for line in text.splitlines():
+        yield from _REGISTRY_SPLIT.split(line.strip())
+
+
+def _registry(lines, *, scanned=False):
     body = "\n".join(line for _, line in lines)
     normalized = re.sub(r"\s+", "", body) if scanned else body
     if "营业执照" not in normalized and "国家企业信用信息公示系统" not in normalized:
         return {}
-    name, name_origin = _field(lines, ("名称", "企业名称", "市场主体名称"), scanned=scanned)
+    name, name_origin = _field(lines, _REGISTRY_NAME, scanned=scanned)
     if scanned:
         name = re.sub(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])", "", name)
-    raw_code, code_origin = _field(lines, ("统一社会信用代码",), scanned=scanned)
-    if scanned and not raw_code:
-        candidates = {}
-        for (_, label), (source, following) in zip(lines, lines[1:]):
+        candidates = {re.sub(r"\s+", "", code).upper(): src.model_copy(update={"excerpt": line[:500]})
+                      for code, (src, line) in _matches(lines, ("统一社会信用代码",), scanned=True).items()}
+        for (label_source, label), (source, following) in zip(lines, lines[1:]):
+            if source.page != label_source.page:
+                continue
             if re.sub(r"\s+", "", label) == "统一社会信用代码":
                 codes = re.findall(r"(?<![A-Z0-9])[A-Z0-9]{18}(?![A-Z0-9])", following.upper())
                 if len(codes) == 1:
                     candidates[codes[0]] = source.model_copy(
                         update={"excerpt": f"统一社会信用代码 {following}"[:500]}
                     )
-        if len(candidates) == 1:
-            raw_code, code_origin = next(iter(candidates.items()))
+        if len(candidates) != 1:
+            return {}
+        raw_code, code_origin = next(iter(candidates.items()))
+    else:
+        raw_code, code_origin = _field(lines, ("统一社会信用代码",))
     try:
-        code = company_sources.credit_code(re.sub(r"\s+", "", raw_code) if scanned else raw_code)
+        code = company_sources.credit_code(raw_code)
     except ValueError:
         return {}
     if not name or len(name) > 128:
         return {}
-    if cp and (name != cp.name or (cp.credit_code and code != cp.credit_code.strip().upper())):
-        return {}
+    if scanned:
+        # 两份残缺证照不能相互补齐主体，其他证照上的附加字段也不能挪用。
+        if name_origin.page != code_origin.page:
+            return {}
+        lines = [(src, line) for src, line in lines if src.page == code_origin.page]
+        if not any(re.search(r"营业执照|国家企业信用信息公示系统", re.sub(r"\s+", "", line))
+                   for _, line in lines):
+            return {}
     found = {"name": (name, name_origin), "credit_code": (code, code_origin)}
     for field, labels in (
         ("legal_person", ("法定代表人",)),
@@ -119,25 +151,6 @@ def _registry(cp, lines, *, scanned=False):
         if origin and value is not None and value != "":
             found[field] = (value, origin)
     return found
-
-
-def _registry_with_ocr(path, cp, lines, filename, attachment_id, pages):
-    fields = _registry(cp, lines)
-    if fields or Path(path).suffix.lower() == ".docx" or (
-        pages and all(page.get("method") == "text" for page in pages)
-    ):
-        return fields, lines
-    source = EvidenceOrigin(kind="attachment", title=filename, attachment_id=attachment_id,
-                            fetched_at=datetime.now(timezone.utc).isoformat(), page=1)
-    attempts = registry_ocr(path)
-    try:
-        for text in attempts:
-            scanned = [(source, line) for line in text.splitlines() if line.strip()]
-            if fields := _registry(cp, scanned, scanned=True):
-                return fields, scanned
-    finally:
-        attempts.close()
-    return {}, lines
 
 
 def _origin_for(fields):
@@ -249,28 +262,34 @@ def extract(cp: CompanyProfile, attachment: Attachment, kind: str) -> dict:
                             attachment.id)
 
 
-def extract_original(path: str, filename: str, kind: str, cp: Optional[CompanyProfile],
-                     attachment_id: str = "") -> dict:
-    try:
-        result = _word_text(path) if Path(path).suffix.lower() == ".docx" else read_evidence(path, ocr_pages=3)
-    except (OSError, BadZipFile, PackageNotFoundError, XMLSyntaxError, ValueError):
-        result = {"pages": [], "notes": ["文件读取未完成，请查看原件"]}
+def _extract_pages(pages, filename, kind, cp, attachment_id):
     lines = []
-    for page in result["pages"]:
+    for page in pages:
         origin = EvidenceOrigin(
             kind="attachment", title=filename,
             fetched_at=datetime.now(timezone.utc).isoformat(),
             attachment_id=attachment_id, page=page["page"],
         )
-        lines.extend((origin, line) for line in page["text"].splitlines())
+        rows = (_registry_rows(page["text"]) if kind == "registry" and page.get("method") == "ocr"
+                else page["text"].splitlines())
+        lines.extend((origin, line) for line in rows)
     body = "\n".join(line for _, line in lines)
     fields, records = {}, []
+    retry = False
     if kind == "registry":
-        fields, registry_lines = _registry_with_ocr(
-            path, cp, lines, filename, attachment_id, result["pages"]
-        )
-        if fields and any(re.sub(r"\s+", "", line) in ("营业执照", "电子营业执照")
-                          for _, line in registry_lines):
+        scanned = any(page.get("method") == "ocr" for page in pages)
+        names = _matches(lines, _REGISTRY_NAME, scanned=scanned)
+        if len(names) > 1:
+            return {}, [], False
+        fields = _registry(lines, scanned=scanned)
+        if fields and cp and (fields["name"][0] != cp.name or (
+            cp.credit_code and fields["credit_code"][0] != cp.credit_code.strip().upper()
+        )):
+            return {}, [], False
+        retry = not fields
+        if fields and any(src.page == fields["credit_code"][1].page
+                          and re.sub(r"\s+", "", line) in ("营业执照", "电子营业执照")
+                          for src, line in lines):
             value, origin = fields["credit_code"]
             records = [_record("certificates", "营业执照", {"number": (value, origin)},
                                name="营业执照", cert_type="营业执照")]
@@ -284,11 +303,39 @@ def extract_original(path: str, filename: str, kind: str, cp: Optional[CompanyPr
             "申请单位", "获证组织", "制造商", "生产单位", "委托单位", "受检单位",
         ))
         identity_lines = (_credit_cover(lines) or lines) if kind == "credit" else lines
-        named, _ = _field(identity_lines, label)
-        code, _ = _field(identity_lines, ("统一社会信用代码", "统一信用代码"))
-        valid = named == cp.name or kind not in labels and cp.credit_code and code == cp.credit_code
-        if valid and (not named or named == cp.name) and (not code or not cp.credit_code or code == cp.credit_code):
+        names = _matches(identity_lines, label)
+        codes = _matches(identity_lines, ("统一社会信用代码", "统一信用代码"))
+        if (len(names) > 1 or len(codes) > 1 or (names and cp.name not in names)
+                or (codes and cp.credit_code and cp.credit_code not in codes)):
+            return {}, [], False
+        if cp.name in names or (kind not in labels and cp.credit_code and cp.credit_code in codes):
             records = _records(kind, lines, body, filename)
+        retry = not records
+    return fields, records, retry
+
+
+@mineru_ocr.document_timeout
+def extract_original(path: str, filename: str, kind: str, cp: Optional[CompanyProfile],
+                     attachment_id: str = "") -> dict:
+    try:
+        result = _word_text(path) if Path(path).suffix.lower() == ".docx" else read_evidence(path)
+    except (OSError, BadZipFile, PackageNotFoundError, XMLSyntaxError, ValueError):
+        result = {"pages": [], "notes": ["文件读取未完成，请查看原件"]}
+    pages = result["pages"]
+    fields, records, retry = _extract_pages(pages, filename, kind, cp, attachment_id)
+    # 可读的首页仍可能漏掉主体或必填字段。只复读尚未升级的扫描首页，保留其余页参与核验。
+    first = next((p for p in pages if p["page"] == 1), {})
+    if retry and first.get("tier") == "basic" and not first.get("reviewed"):
+        try:
+            text = mineru_ocr.recognize(Path(path), [1], "standard").get(1, "")[:12000]
+        except MinerUError as exc:
+            result["notes"].append(str(exc))
+        else:
+            if not ocr_quality.issues(text) and ocr_quality.preserves_evidence(first["text"], text):
+                reviewed = [{**first, "text": text}, *(p for p in pages if p["page"] != 1)]
+                fields, records, _ = _extract_pages(reviewed, filename, kind, cp, attachment_id)
+                if fields or records:
+                    result["notes"].append("第1页字段经 MinerU Standard 复核，请核对原件")
     status = "待核对" if fields or records else "需查看原件"
     detail = "已提取可核对的字段" if fields or records else "当前页未取得可唯一匹配的主体和字段"
     return {"fields": fields, "records": records,

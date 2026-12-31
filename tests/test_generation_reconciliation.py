@@ -1,4 +1,6 @@
 """复现空团队、合并引用、重复人员缺项及附件检索问题。"""
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from docx import Document
@@ -131,15 +133,26 @@ def test_ocr_runs_for_scanned_page_and_cache_avoids_duplicate_work(tmp_path, mon
     source = tmp_path / 'degree.pdf'
     source.write_bytes(b'test pdf fixture')
     calls = []
+    monkeypatch.setenv('JB_MINERU_BIN', 'mineru-kit')
+
     def run(cmd, **kwargs):
         calls.append(cmd[0])
-        return SimpleNamespace(returncode=0, stdout='\f' if cmd[0] == 'pdftotext' else '毕业证书：计算机专业，本科学历')
+        if cmd[0] == 'pdftotext':
+            return SimpleNamespace(returncode=0, stdout='\f')
+        assert cmd[0:2] == ['mineru-kit', 'parse']
+        assert cmd[cmd.index('--tier') + 1] == 'basic'
+        assert cmd[cmd.index('--pages') + 1] == '1'
+        block = {'type': 'text', 'content': [{'type': 'text', 'content': '毕业证书：计算机专业，本科学历'}]}
+        Path(cmd[cmd.index('-o') + 1]).write_text(json.dumps({'pages': [{'page_idx': 0, 'blocks': [block]}]}))
+        return SimpleNamespace(returncode=0)
+
     monkeypatch.setattr('jb_kb.text_evidence.subprocess.run', run)
     result = read_evidence(str(source))
     assert result['pages'][0]['method'] == 'ocr'
+    assert result['pages'][0]['tier'] == 'basic'
     assert result['pages'][0]['page'] == 1 and '本科' in result['pages'][0]['text']
-    assert calls == ['pdftotext', 'pdftoppm', 'tesseract']
-    assert read_evidence(str(source)) == result and len(calls) == 3
+    assert calls == ['pdftotext', 'mineru-kit']
+    assert read_evidence(str(source)) == result and len(calls) == 2
     source.write_bytes(b'changed pdf fixture')
     read_evidence(str(source))
-    assert len(calls) == 6
+    assert calls == ['pdftotext', 'mineru-kit'] * 2

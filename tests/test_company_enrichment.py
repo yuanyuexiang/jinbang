@@ -103,15 +103,13 @@ def test_registry_creation_rolls_back_saved_file_on_failed_record(client, tmp_pa
 
 
 def test_rotated_license_uses_labelled_fields_and_checksum(client, monkeypatch):
-    from jb_kb import attachment_import
+    from jb_kb import mineru_ocr
 
-    monkeypatch.setattr(attachment_import, "read_evidence",
-                        lambda *args, **kwargs: {"pages": [], "notes": []})
+    def rotated(source, numbers, tier):
+        assert numbers == [1] and tier == "basic"
+        return {1: f"营业执照\n统 一 社 会 信 用 代 码\n{CODE}\n名 称 {COMPANY}\n经营范围 去"}
 
-    def rotated(_):
-        yield f"营业执照\n统 一 社 会 信 用 代 码\n{CODE}\n名 称 {COMPANY}\n经营范围 去"
-
-    monkeypatch.setattr(attachment_import, "registry_ocr", rotated)
+    monkeypatch.setattr(mineru_ocr, "recognize", rotated)
     result = preview(client, ("扫描执照.png", b"mocked scanner bytes", "image/png"))
     values = {item["field"]: item["value"] for item in result["candidates"] if item["kind"] == "field"}
     assert values == {"name": COMPANY, "credit_code": CODE}
