@@ -4,7 +4,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .auth import current_actor
@@ -18,6 +18,19 @@ OUTCOMES = ("", "submitted", "won", "lost", "abandoned")
 OUTCOME_CN = {"": "在投", "submitted": "已递交", "won": "中标", "lost": "未中标", "abandoned": "放弃"}
 ACTIVE_TASK_STATUSES = ("queued", "running")
 DOCUMENT_TASKS = ("parse", "generate")
+GENERATION_QUEUE_TIMEOUT = dt.timedelta(hours=1)
+
+
+def expire_queued_generations(s: Session, project_id: Optional[str] = None) -> None:
+    """投递丢失或认领期间数据库持续不可用时兜底。绝不按耗时取消正在生成的任务。"""
+    filters = [Task.kind == 'generate', Task.status == 'queued',
+               Task.created_at < dt.datetime.utcnow() - GENERATION_QUEUE_TIMEOUT]
+    if project_id is not None:
+        filters.append(Task.project_id == project_id)
+    # 正常轮询不取得写锁；和 worker 竞争时在 UPDATE 内再次检查状态。
+    if s.scalar(select(Task.id).where(*filters).limit(1)):
+        s.execute(update(Task).where(*filters).values(
+            status='failed', message='生成任务排队超时，未开始执行，请重新生成'))
 
 
 def lock_for_document_task(s: Session, project_id: str) -> Optional[Project]:
@@ -27,7 +40,9 @@ def lock_for_document_task(s: Session, project_id: str) -> Optional[Project]:
         connection = s.connection()
         if not connection.connection.driver_connection.in_transaction:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
-    return s.scalar(select(Project).where(Project.id == project_id).with_for_update())
+    project = s.scalar(select(Project).where(Project.id == project_id).with_for_update())
+    expire_queued_generations(s, project_id)
+    return project
 
 
 def active_task_id(s: Session, project_id: str, kinds: tuple[str, ...] = ()) -> Optional[str]:

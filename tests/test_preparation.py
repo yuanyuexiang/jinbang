@@ -158,7 +158,7 @@ def test_repeated_personnel_gaps_group_without_losing_original_locations(prepara
     case = preparation_project
     with session() as s:
         p = s.get(Project, case[1])
-        digest = workflow.inputs(s, p, '准备测试企业')[2]
+        digest = workflow.inputs(s, p, '准备测试企业', 0)[2]
         t = Task(project_id=p.id, kind='generate', status='done', result={'todos': {'技术.docx': ['拟投入人员名单', '拟投入人员名单', '项目负责人毕业证明']}})
         s.add(t)
         s.flush()

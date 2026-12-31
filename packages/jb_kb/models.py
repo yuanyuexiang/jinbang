@@ -57,31 +57,69 @@ class PersonProject(BaseModel):
 
 
 class Person(BaseModel):
+    """企业人员库。拟任岗位、层级和本次分工只保存在标包确认中。"""
+
     id: str = ""
     name: str = ""
-    title: str = ""             # 职务/职称
+    employer: str = ""
+    department: str = ""
+    position: str = ""          # 单位现任职务，不是项目职务
+    title: str = ""             # 专业技术职称（兼容原职务/职称）
+    title_level: str = ""
+    title_major: str = ""
+    title_number: str = ""
+    title_issuer: str = ""
+    title_date: str = ""
     major: str = ""
     education: str = ""         # 学历
+    degree: str = ""
+    school: str = ""
+    graduation_major: str = ""
     gender: str = ""
+    birth_date: str = ""
+    id_no: str = ""
+    phone: str = ""
+    email: str = ""
+    address: str = ""
     age: Optional[int] = Field(default=None, ge=0, le=120)
     age_as_of: str = ""  # 原件明确的年龄及基准日，禁止跨投标日期直接复用
     first_employment: str = ""
     working_years: Optional[float] = Field(default=None, ge=0)
     working_years_as_of: str = ""
     qualification_name: str = ""
+    qualification_type: str = ""
     qualification_level: str = ""
     qualification_number: str = ""
+    qualification_major: str = ""
+    qualification_issuer: str = ""
+    qualification_issue_date: str = ""
+    qualification_valid_until: str = ""
+    registration_number: str = ""
+    registration_unit: str = ""
+    registration_major: str = ""
+    safety_certificate_number: str = ""
+    work_experience: str = ""
+    achievements: str = ""
+    remark: str = ""
+    summary_fields: dict[str, str] = Field(default_factory=dict)  # 其他原表列名（父表头/子表头）→ 核实值
     project_experiences: list[PersonProject] = Field(default_factory=list)
     graduation_date: str = ""  # 证书载明的毕业日期，不由年龄推算
     relevant_experience_years: Optional[float] = Field(default=None, ge=0)
     experience_source: str = ""  # 相关经历证明及口径
     social_insurance_unit: str = ""   # 社保缴纳单位（须与投标人一致）
+    pension_insurance: str = ""       # 养老保险栏原件口径，不能由缴费月份推定
     social_insurance_months: list[str] = Field(default_factory=list)  # 有社保记录的月份 YYYY-MM（证明扫描件走 attachments）
     available: Optional[bool] = None  # 可投入状态；None=未录入
     credentials: list[str] = Field(default_factory=list)  # 身份证/学历证/职称证书/社保证明/劳动合同…
     status: str = "approved"
     attachments: list[str] = Field(default_factory=list)
     source: str = ""
+
+    def drafting_data(self) -> dict:
+        """起草、岗位推荐只需履历事实，不发送个人身份、联系信息及自由扩展列。"""
+        return self.model_dump(exclude_defaults=True, exclude={
+            "id_no", "birth_date", "phone", "address", "email", "summary_fields", "remark",
+        })
 
 
 class Performance(SourcedRecord):

@@ -129,7 +129,7 @@ export default function ProjectsPage() {
           <Button icon={<BarChartOutlined />} onClick={() => update({ analysis: { period: 7 } })}>项目分析</Button>
         </header>
         <div className="jb-project-toolbar">
-          <Input aria-label="搜索投标项目" prefix={<SearchOutlined />} placeholder="筛选项目、批次、包号或负责人"
+          <Input aria-label="搜索投标项目" prefix={<SearchOutlined />} placeholder="筛选项目、批次、包号或经办人"
             allowClear value={search} onChange={e => update({ search: e.target.value, page: 1 })} />
           {scope !== 'closed' && <Select className="jb-metric-filter" aria-label="按指标筛选项目"
             value={metric} onChange={value => set({ filter: value === 'total' ? '' : value })}

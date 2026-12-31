@@ -18,7 +18,7 @@ import OutputPreview from '../components/OutputPreview'
 import PreparationDecision from '../components/PreparationDecision'
 import ReviewPanel, { focusSection } from '../components/ReviewPanel'
 import { useWorkbenchEdits } from './useWorkbenchEdits'
-import { canEnterReview, workbenchTasks } from './workbenchTasks'
+import { canEnterReview, taskInProgress, workbenchTasks, type RetryOptions } from './workbenchTasks'
 import { specLabels } from './trmReview'
 import './WorkbenchPage.css'
 
@@ -58,13 +58,14 @@ function Workbench() {
   const { tasks, error: progressError, loading: loadingTasks, unread, trackTask, refreshTasks, markRead } = useDocumentTasks()
   const step = projectView(searchParams.get('view'))
   const requestedId = searchParams.get('genTask')
-  const { active, activeHere, selected, result, canRetry, otherVersion } = workbenchTasks(tasks, unread, flow,
-    { projectId: id, profile, pkgIndex, step, requestedId })
-  const effectiveTaskId = active?.id ?? flow?.active_task_id ?? taskId
-  const summary = tasks.find(t => t.project_id === id && t.id === effectiveTaskId)
-  // 全局摘要已包含生成进度。仅在解析或摘要尚未同步时，才单独查询任务。
-  const { data: fallback, error: taskError, refetch: refreshTask } = useTask(summary ? undefined : effectiveTaskId)
+  const { active, activeHere, selected, result, retry, retryWarning, otherVersion, summary, effectiveId, detailId } =
+    workbenchTasks(tasks, unread, flow, { projectId: id, profile, pkgIndex, step, requestedId,
+      submittedId: taskId, progressError: !!progressError })
+  const { data: fallback, error: taskError, refetch: refreshTask } = useTask(detailId)
   const task = summary ?? fallback
+  useEffect(() => {
+    if (retry && retry.id === requestedId) setWithDraft(retry.withDraft)
+  }, [requestedId, retry?.id, retry?.withDraft])
   const setStep = (value: ProjectView, generationId?: string) => setSearchParams(current => {
     const next = new URLSearchParams(current)
     next.set('view', value)
@@ -79,7 +80,9 @@ function Workbench() {
   useEffect(() => { if (requirementsOpen) requirementsAnchor.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, [requirementsOpen])
   const { data: preparation, error: preparationError, isFetching: preparationLoading, refetch: refreshPreparation } = preparationQuery
   const readiness = preparation?.readiness
-  const running = busy || !!flow?.active_task_id || (!!effectiveTaskId && !taskFinished(task?.status))
+  const tracking = taskInProgress(flow, effectiveId, task, !!taskError && !flowError)
+  const showFallbackProgress = tracking && fallback && !taskFinished(fallback.status)
+  const running = busy || tracking
   const controls = workbenchControls(flow, profile, !!flowError)
   const { generation: gen, otherCompany, canReview, canExport } = controls
   const visibleTask = active ?? (!running ? result : undefined)
@@ -87,7 +90,7 @@ function Workbench() {
   const action = flow && preparation ? preparationAction(project.confirmed, flow, preparation) : undefined
   const locked = running || selectionLocked || !!flowError || !flow || !!preparationError || preparationLoading
   const canGenerate = !locked && !dirty && !!profile && action?.kind === 'generate'
-  const canDraft = !locked && !dirty && !!profile && action?.kind === 'confirm'
+  const canDraft = !locked && !dirty && !!profile && action?.kind === 'confirm' && !readiness?.staffing_required
   const generationLabel = gen ? '更新标书' : '生成标书'
   const goToGeneration = () => setStep('prepare')
   const goToProcurement = () => nav(href('trm'))
@@ -143,12 +146,12 @@ function Workbench() {
     if (step === 'review' && !otherVersion && gen && flow?.generation_id) markRead([flow.generation_id])
   }, [step, otherVersion, !!gen, flow?.generation_id, markRead])
 
-  const run = async (allowIncomplete = false, draftEnabled = withDraft) => {
+  const run = async (allowIncomplete = false, draftEnabled = withDraft, retryOf?: string) => {
     if (!profile || !(allowIncomplete ? canDraft : canGenerate)) return message.warning('请核对最新的准备状态')
     setBusy(true)
     setScore(null)
     try {
-      const { task_id } = await api.generate(id, profile, pkgIndex, draftEnabled, allowIncomplete)
+      const { task_id } = await api.generate(id, profile, pkgIndex, draftEnabled, allowIncomplete, retryOf)
       trackTask(task_id)
       // 生成请求返回时，用户可能已经进入其他页面。后台照常跟踪，避免把用户带回工作台。
       if (currentLocation.current !== locationKey) return
@@ -157,18 +160,19 @@ function Workbench() {
       await refreshFlow()
     } catch (e) { refreshTasks(); message.error(errorMessage(e)) } finally { setBusy(false) }
   }
-  const draft = () => Modal.confirm({
+  const draft = (original?: RetryOptions) => Modal.confirm({
     title: '生成待完善草稿',
     content: <><p>以下事项尚未完成，生成稿会保留待补充内容提示，不能直接正式导出。</p>
       <ul>{readiness?.confirmations.map(x => <li key={x.task}>{x.title}：{taskMessageLabel(x.message)}</li>)}
       {readiness?.warnings.map((x, i) => <li key={i}>{x}</li>)}</ul></>,
-    okText: '仍生成草稿', cancelText: '继续准备', onOk: () => run(true),
+    okText: '仍生成草稿', cancelText: '继续准备', onOk: () => run(true, original?.withDraft, original?.id),
   })
   const repair = () => {
     if (dirty) return message.info('请先保存修改')
     if (locked || !readiness) return message.info('请等待准备状态刷新后重试')
     if (action?.kind === 'procurement') return goToProcurement()
     if (action?.kind === 'materials') return openMaterials()
+    if (readiness.staffing_required && action?.kind === 'confirm') return prepareTask(action.target?.task)
     Modal.confirm({ title: 'AI 更新标书并检查', okText: readiness.ready ? '开始更新' : '生成待完善草稿', cancelText: '继续准备',
       content: <><p>系统将重新检索已选资料、起草并检查本包商务和技术文件，旧版本保留。</p>{!readiness.ready && <><p>以下安排未完成，新版仍为待完善草稿：</p><ul>{readiness.confirmations.map(x => <li key={x.task}>{taskMessageLabel(x.message)}</li>)}</ul></>}<p>完成后进入审阅步骤；正式导出仍需通过检查。</p></>,
       onOk: () => { setWithDraft(true); return run(!readiness.ready, true) },
@@ -242,14 +246,16 @@ function Workbench() {
         action={<Button type="primary" onClick={() => hasProfiles ? document.getElementById('project-company')?.focus() : nav('/kb')}>
           {hasProfiles ? '选择企业' : '前往企业资料'}
         </Button>} />}
-      {(taskError || (progressError && (active || requestedId))) && <Alert type="warning" showIcon
-        message="暂时无法更新进度，正在重试" description="已保留上次查询的状态。"
+      {(taskError || (progressError && (effectiveId || requestedId))) && <Alert type="warning" showIcon
+        message="暂时无法更新进度，正在重试" description="正在通过任务详情和工作台核对最新状态。"
         action={<Button onClick={() => { refreshTasks(); if (taskError) void refreshTask() }}>重试</Button>} />}
       {visibleTask && <GenerationProgress key={visibleTask.id} task={visibleTask} step={step} sameSelection={activeHere}
         onPrepare={() => setStep('prepare')} onReview={() => setStep('review', visibleTask.id)}
         onDismiss={!requestedId ? () => markRead([visibleTask.id]) : undefined}
-        onRetry={canRetry && canGenerate ? () => void run() : canRetry && canDraft ? draft : undefined} />}
-      {fallback && !taskFinished(fallback.status) && <Alert type="info" showIcon
+        retryWarning={retryWarning}
+        onRetry={retry && canGenerate ? () => void run(false, retry.withDraft, retry.id)
+          : retry && canDraft ? () => draft(retry) : undefined} />}
+      {showFallbackProgress && <Alert type="info" showIcon
         message={fallback.kind === 'parse' ? '正在重新读取采购文件' : '正在生成投标文件草稿'}
         description={<><Progress percent={Math.round(fallback.progress * 100)} status="active" />
           {taskMessageLabel(fallback.message) || '正在排队'}<div>您可以切换页面，系统会在后台继续处理。</div></>} />}
@@ -263,7 +269,7 @@ function Workbench() {
           <PreparationDecision flow={flow} gen={gen} action={action} preparation={preparation}
             disabled={locked} dirty={dirty} materialsDirty={materialsDirty} onPrepare={prepareTask}
             onMaterials={openMaterials} onProcurement={goToProcurement} onReview={() => setStep('review')}
-            onDraft={draft} onGenerate={() => void run()} />}
+            onDraft={() => draft()} onGenerate={() => void run()} />}
         <div ref={preparationAnchor} tabIndex={-1} className="bid-anchor">
           {profile && <PreparationPanel id={id} profile={profile} pkgIndex={pkgIndex} disabled={running}
             onDirtyChange={setPreparationDirty} onRepair={repair} onCheck={() => setRequirementsOpen(true)}
@@ -305,7 +311,7 @@ function Workbench() {
         }}>预览并重新解析原文件</Button>
       </Space> }]} />
       </>}
-      {step === 'generate' && !visibleTask && (!fallback || taskFinished(fallback.status)) && (running || loadingTasks || loadingFlow
+      {step === 'generate' && !visibleTask && !showFallbackProgress && (running || loadingTasks || loadingFlow
         ? <Spin aria-label="正在读取生成进度" /> : <Card title="生成标书">
         {requestedId && !selected && !progressError && !fallback && <Alert type="info" message="最近任务中未找到这条记录，可从项目信息查看生成的文件。" />}
         {selected?.status === 'done' && !selected.is_latest && <Alert type="info" message="本包已有更新版本，可从项目信息查看历史文件。" />}

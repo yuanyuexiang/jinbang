@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 
 from jb_kb import repo as kb_repo
 from jb_parser import parse
@@ -17,6 +18,7 @@ from jb_store import auth as au
 from jb_store import config as cfg
 from jb_store import projects as pm
 from sqlalchemy import update
+from sqlalchemy.exc import SQLAlchemyError
 
 BROKER = os.environ.get("CELERY_BROKER_URL", "")
 
@@ -43,13 +45,19 @@ def _as_actor(task_id: str) -> None:
 
 def _claim_queued_generation(task_id: str, status: str, message: str) -> bool:
     """投递超时后消息仍可能送达。仅允许排队中的任务开始执行或标记投递失败。"""
-    with session() as s:
-        result = s.execute(
-            update(Task)
-            .where(Task.id == task_id, Task.kind == "generate", Task.status == "queued")
-            .values(status=status, message=message)
-        )
-        return result.rowcount == 1
+    for delay in (0.1, 0.5, None):
+        try:
+            with session() as s:
+                result = s.execute(
+                    update(Task)
+                    .where(Task.id == task_id, Task.kind == "generate", Task.status == "queued")
+                    .values(status=status, message=message)
+                )
+                return result.rowcount == 1
+        except (SQLAlchemyError, ConnectionError, TimeoutError):
+            if delay is None:
+                raise
+            time.sleep(delay)
 
 
 def _parse_failed(task_id: str, project_id: str, error: str) -> None:
@@ -124,6 +132,8 @@ def _run_generate(task_id: str, project_id: str, profile_name: str, pkg_index: i
                  with_draft: bool, product_model: str = "") -> None:
     """生成商务/技术文件；with_draft=True 时先由写作 Agent 起草技术方案（LLM，分钟级）。"""
     from jb_docgen import generate
+    from jb_docgen.generation_tasks import matches_selection
+    from jb_docgen.readiness import generation_error, readiness
     from jb_docgen.versions import document_name, reserve
     from jb_docgen.workflow import (
         file_hash,
@@ -148,13 +158,25 @@ def _run_generate(task_id: str, project_id: str, profile_name: str, pkg_index: i
             return
         task_record = s.get(Task, task_id)
         metadata = dict(task_record.result or {})
+        trm, cp, input_hash = inputs(s, p, profile_name, pkg_index)
+        # 排队期间的变更或迟到的消息不能把原先的选择套到另一个包上。
+        if 'package_identity' in metadata and (
+            task_record.project_id != project_id or not matches_selection(metadata, trm, profile_name, pkg_index)
+            or metadata.get('with_draft') != with_draft
+        ):
+            _update(task_id, status='failed', message='投标企业、采购包或起草设置已变化，请重新核对后生成')
+            return
         if not metadata.get('version'):
             from sqlalchemy import select
             p = s.execute(select(Project).where(Project.id == project_id).with_for_update()).scalar_one()
             metadata.update(reserve(s, p, pkg_index))
             task_record.result = metadata
-        trm, cp, input_hash = inputs(s, p, profile_name)
-        full_profile = cp.model_copy(deep=True)
+        # 入队到执行之间，人员库仍可能变化；不能用新资料套用旧任命。
+        prepared = readiness(p, pkg_index, cp)
+        error = generation_error(prepared, metadata.get('generation_mode') == 'incomplete_draft')
+        if error:
+            _update(task_id, status='failed', message=error)
+            return
         cp = selected_profile(p, pkg_index, cp)
         relationship = relationship_snapshot(p, pkg_index, profile_name)
         zip_dir = os.path.dirname(p.zip_path)
@@ -169,22 +191,13 @@ def _run_generate(task_id: str, project_id: str, profile_name: str, pkg_index: i
             sections = previous_result.get('draft_sections', [])
             if any(not section.get('by_llm') for section in sections):
                 previous_sections = sections
-    if not (0 <= pkg_index < len(trm.packages)):
-        _update(task_id, status="failed", message="所选采购包不存在，请重新选择")
-        return
     pkg = trm.packages[pkg_index]
-    from jb_agents.preflight import generation_issues
-    issues = generation_issues(trm, pkg)
-    if with_draft and any(item['blocking'] for item in issues):
-        _update(task_id, status="failed", message="生成前检查未通过：" + "；".join(
-            item['message'] for item in issues if item['blocking']))
-        return
     drafts = None
     if with_draft:
         from jb_agents.preparation import collect_evidence
         _update(task_id, progress=0.07, message='查找已有人员证明，并识别扫描件中的文字')
         with session() as evidence_session:
-            evidence, notes = collect_evidence(evidence_session, full_profile, 'team')
+            evidence, notes = collect_evidence(evidence_session, cp, 'team')
         budget, selected_evidence = 24000, []
         for item in evidence:
             if not item['id'].startswith('attachment-'):
@@ -287,7 +300,12 @@ def _run_generate(task_id: str, project_id: str, profile_name: str, pkg_index: i
 
 
 def run_generate(task_id: str, *args) -> None:
-    if not _claim_queued_generation(task_id, "running", "正在准备生成投标文件"):
+    try:
+        if not _claim_queued_generation(task_id, "running", "正在准备生成投标文件"):
+            return
+    except Exception:
+        # 尚未取得执行权，不能用无条件的 _update 覆盖其他 worker 的进度。
+        _claim_queued_generation(task_id, "failed", "无法启动生成任务，请稍后重试")
         return
     try:
         import jb_llm
@@ -318,7 +336,7 @@ def run_suggestion(task_id, project_id, profile_name, pkg_index, kind, item_id):
         _update(task_id, status='running', progress=0.1, message='检索现有资料并核对原文出处')
         with session() as s:
             p = s.get(Project, project_id)
-            _, cp, revision = inputs(s, p, profile_name)
+            _, cp, revision = inputs(s, p, profile_name, pkg_index)
             with jb_llm.using_connection({**resolve(), 'project_id': project_id, 'task_id': task_id}):
                 if kind == 'team':
                     from jb_docgen.preparation import requirements

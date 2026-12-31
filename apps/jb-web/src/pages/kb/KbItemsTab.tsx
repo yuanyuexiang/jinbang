@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Form, Input, InputNumber, Modal, Popconfirm, Popover, Select, Space, Table, Tag, Tooltip, Typography, Upload, message } from 'antd'
+import { Alert, Button, Collapse, Form, Input, InputNumber, Modal, Popconfirm, Popover, Select, Space, Table, Tag, Tooltip, Typography, Upload, message } from 'antd'
 import { PlusOutlined, UploadOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import { api, Attachment, EvidenceOrigin, KbItem } from '../../api'
+import AttachmentLink from '../../components/AttachmentLink'
 import { FieldSpec, KindSpec } from './fields'
 import { errorMessage, attachmentKindLabel, kbOptionLabel } from '../../uiLabels'
 import { EvidenceLink } from './CompanyEnrichment'
@@ -57,10 +58,44 @@ function fieldInput(f: FieldSpec) {
     case 'date': return <Input placeholder="例如 2026-11-04" />
     case 'bool3': return <Select allowClear placeholder="未录入" options={BOOL3} />
     case 'tags': return <Select mode="tags" tokenSeparators={[',', '，', ' ']} options={f.options?.map((o) => ({ value: o }))} />
-    case 'kv': return <Input.TextArea rows={8} placeholder={'参数名=值\n例：CPU=2*32Core@2.6GHz'} />
+    case 'kv': return <Input.TextArea rows={6} placeholder={f.key === 'summary_fields'
+      ? '专业工种=电气试验\n特种作业证/准操项目=高压电工作业' : '参数名=值\n例：CPU=2*32Core@2.6GHz'} />
     case 'select': return <Select allowClear={f.key !== 'status'} options={f.options?.map((o) => ({ value: o, label: kbOptionLabel(o) }))} />
     default: return <Input />
   }
+}
+
+function fieldItem(f: FieldSpec) {
+  const wide = ['textarea', 'kv', 'tags'].includes(f.type ?? '')
+  return <Form.Item key={f.key} name={f.key} label={f.label} extra={f.hint} style={wide ? { gridColumn: '1 / -1' } : undefined}
+    rules={[...(f.required ? [{ required: true, whitespace: f.type === undefined, message: `请填写${f.label}` }] : []),
+      ...(f.type === 'date' ? [DATE_RULE] : []), ...(f.key === 'summary_fields' ? [{
+        validator: async (_: unknown, text: string) => {
+          const keys = new Set<string>()
+          for (const line of (text || '').split('\n').filter(line => line.trim())) {
+            const i = line.indexOf('=')
+            const key = line.slice(0, i).normalize('NFKC').replace(/\s/g, '')
+            if (i <= 0 || !key || !line.slice(i + 1).trim()) throw new Error('每行请填写“原表头=值”')
+            if (keys.has(key)) throw new Error(`表头“${key}”重复，请用上级表头区分`)
+            keys.add(key)
+          }
+        },
+      }] : [])]}>
+    {fieldInput(f)}
+  </Form.Item>
+}
+
+function PersonProjects() {
+  return <Form.List name="project_experiences">{(fields, { add, remove }) => <>
+    {fields.map(({ key, name }) => <div key={key}>
+      <Space><strong>个人项目 {name + 1}</strong><Button type="link" danger onClick={() => remove(name)}>移除</Button></Space>
+      <div className="kb-item-form-grid">
+        {Object.entries({ project: '项目名称', scale: '规模', period: '起止时间', role: '在该项目担任的职务', awards: '获奖情况', source: '出处（内部核对）' }).map(([key, label]) =>
+          <Form.Item key={key} name={[name, key]} label={label} rules={[{ required: key === 'project', whitespace: true, message: '请填写项目名称' }]}><Input /></Form.Item>)}
+      </div>
+    </div>)}
+    <Button type="dashed" onClick={() => add({})}>＋ 添加个人项目经历</Button>
+  </>}</Form.List>
 }
 
 /** 某类知识库条目的通用管理页：表格 + 新增/编辑弹窗 + 删除 + 附件挂载。字段由 KindSpec 驱动。 */
@@ -72,8 +107,14 @@ export default function KbItemsTab({ company, spec }: { company: string; spec: K
   const [editing, setEditing] = useState<KbItem | null | 'new'>(null)
   const [attachmentItem, setAttachmentItem] = useState<KbItem | null>(null)
   const [form] = Form.useForm()
+  const selectedFiles: string[] = Form.useWatch('attachments', form) ?? []
+  const [expanded, setExpanded] = useState<string[]>([])
+  const groups = [...new Set(spec.fields.flatMap(f => f.group ? [f.group] : []))]
   const invalidate = () => {
     for (const k of [key, ['profiles'], ['profile', company], ['expiry', company]]) qc.invalidateQueries({ queryKey: k })
+    if (spec.kind === 'personnel') for (const key of ['preparation', 'materials', 'workflow', 'qualification']) {
+      void qc.invalidateQueries({ queryKey: [key], predicate: q => q.queryKey.includes(company) })
+    }
   }
 
   const save = useMutation({
@@ -91,6 +132,7 @@ export default function KbItemsTab({ company, spec }: { company: string; spec: K
 
   const open = (item: KbItem | 'new') => {
     setEditing(item)
+    setExpanded([])
     const init: Record<string, unknown> = item === 'new' ? { status: 'approved' } : { ...item }
     for (const f of spec.fields) if (f.type === 'kv') init[f.key] = kvToText(init[f.key] as Record<string, string>)
     form.resetFields()
@@ -108,7 +150,12 @@ export default function KbItemsTab({ company, spec }: { company: string; spec: K
     }
   }, [requestedItem, items, isLoading])
   const submit = async () => {
-    const v = await form.validateFields()
+    const v = await form.validateFields().catch(({ errorFields }) => {
+      setExpanded(groups)
+      const first = errorFields?.[0]
+      if (first) requestAnimationFrame(() => form.scrollToField(first.name, { block: 'center', focus: true }))
+    })
+    if (!v) return
     for (const f of spec.fields) {
       if (f.type === 'kv') v[f.key] = textToKv(v[f.key])
       if (f.key === 'approved') v[f.key] = v[f.key] ?? false
@@ -162,7 +209,7 @@ export default function KbItemsTab({ company, spec }: { company: string; spec: K
           {((attachmentItem?.attachments ?? []) as string[]).map((id) => {
             const attachment = attName(id)
             return <div key={id} className="kb-attachment-row">
-              {attachment ? <a href={api.attachmentUrl(id)} target="_blank" rel="noreferrer">{attachment.filename}</a>
+              {attachment ? <AttachmentLink id={id} filename={attachment.filename} />
                 : <Typography.Text type="secondary">附件不存在或已删除</Typography.Text>}
             </div>
           })}
@@ -181,23 +228,27 @@ export default function KbItemsTab({ company, spec }: { company: string; spec: K
         </Space>}
         <Form form={form} layout="vertical" >
           <div className="kb-item-form-grid">
-            {spec.fields.map((f) => {
-              const wide = f.type === 'textarea' || f.type === 'kv' || f.type === 'tags'
-              return (
-                <Form.Item key={f.key} name={f.key} label={f.label} extra={f.hint} style={wide ? { gridColumn: '1 / -1' } : undefined}
-                  rules={[...(f.required ? [{ required: true, message: `请填写${f.label}` }] : []), ...(f.type === 'date' ? [DATE_RULE] : [])]}>
-                  {fieldInput(f)}
-                </Form.Item>
-              )
-            })}
+            {spec.fields.filter(f => !f.group).map(fieldItem)}
+            {!!groups.length && <Collapse style={{ gridColumn: '1 / -1', marginBottom: 20 }}
+              activeKey={expanded} onChange={keys => setExpanded(Array.isArray(keys) ? keys : [keys])}
+              items={groups.map(group => ({ key: group, label: group, forceRender: true, children: <>
+                <div className="kb-item-form-grid">{spec.fields.filter(f => f.group === group).map(fieldItem)}</div>
+                {group === '工作年限与个人业绩' && <PersonProjects />}
+              </> }))} />}
             <Form.Item name="attachments" label="扫描件附件" style={{ gridColumn: '1 / -1' }}
               extra="可从已上传附件中选择，或直接上传（自动归入本类）">
               <Select mode="multiple" placeholder="选择附件" optionFilterProp="label"
                 options={attachments.map((a: Attachment) => ({ value: a.id, label: `${a.filename}（${attachmentKindLabel(a.kind)}）` }))} />
             </Form.Item>
-            <Upload beforeUpload={uploadInForm} showUploadList={false} multiple>
-              <Button icon={<UploadOutlined />}>上传新附件</Button>
-            </Upload>
+            <Space wrap style={{ gridColumn: '1 / -1' }}>
+              <Upload beforeUpload={uploadInForm} showUploadList={false} multiple>
+                <Button icon={<UploadOutlined />}>上传新附件</Button>
+              </Upload>
+              {selectedFiles.map(id => {
+                const attachment = attName(id)
+                return attachment && <AttachmentLink key={id} id={id} filename={attachment.filename} />
+              })}
+            </Space>
           </div>
         </Form>
       </Modal>

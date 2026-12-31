@@ -7,6 +7,7 @@ from zipfile import ZipFile
 
 import httpx
 import pytest
+from bid_fixtures import appoint_people
 from docx import Document
 from jb_kb import repo
 from jb_kb.models import CompanyProfile, Performance, bid_profile_data
@@ -258,6 +259,8 @@ def test_real_tender_from_import_to_word(client, sample):
     q = {"profile": COMPANY, "pkg_index": 0}
     checks = client.get(f"/api/projects/{pid}/requirements", params=q)
     assert checks.status_code == 200 and checks.json()["material_checks"]
+    with session() as s:
+        appoint_people(s, s.get(Project, pid), COMPANY)
     g = client.post(f"/api/projects/{pid}/generate", params={**q, "with_draft": False, "allow_incomplete": True})
     assert g.status_code == 202, g.text
     task = client.get(f"/api/tasks/{g.json()['task_id']}").json()

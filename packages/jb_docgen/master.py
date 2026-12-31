@@ -438,13 +438,14 @@ def data_rows(table: Table) -> list[int]:
     return idx
 
 
-def fill_rows(table: Table, records: list[list[Optional[str]]]) -> int:
+def fill_rows(table: Table, records: list[list[Optional[str]]], *,
+              indices: Optional[list[int]] = None) -> int:
     """把 records 填进数据区：不够则克隆模板行追加，多余模板行删除（至少留一行）。
 
     None 表示保留模板格内容——仅对模板原有行成立；克隆行复制的是第 1 行的预填内容（如"技术总负责人"），
     不属于克隆行，None 时清空，避免把第 1 行的预设岗位等复制给后面的人。
     """
-    idx = data_rows(table)
+    idx = data_rows(table) if indices is None else indices
     if not idx:
         return 0
     trs = [table.rows[i]._tr for i in idx]

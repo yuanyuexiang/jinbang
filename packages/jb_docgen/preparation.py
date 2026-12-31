@@ -8,18 +8,24 @@ from datetime import date, datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from zipfile import BadZipFile
 
 from docx import Document
+from docx.exceptions import InvalidXmlError
+from docx.opc.exceptions import PackageNotFoundError
 from jb_kb import attachments, repo
 from jb_kb.models import CompanyProfile, bid_profile_data
 from jb_kb.selection import approved_profile
 from jb_parser.trm import TRM, PackageTRM
 from jb_store import Task
 from jb_store import projects as pm
+from lxml.etree import XMLSyntaxError
 from pydantic import BaseModel, ConfigDict, Field
 
 from .commercial import Commercial, pending, score_items, validate_evidence
+from .personnel_table import summary_columns, summary_preview
 from .quote_response import quote_items
+from .team import LEAD, Team, assignment_issues, tier_of
 
 STATS = ('staff_total', 'staff_technical', 'senior_engineers', 'engineers',
          'assistant_engineers', 'technicians', 'staff_as_of', 'staff_source')
@@ -38,19 +44,6 @@ class Authorization(BaseModel):
     person_id: str = ''
     title: str = Field(default='', max_length=200)
     identity_attachments: list[str] = Field(default_factory=list)
-
-
-class TeamMember(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    person_id: str
-    role: str = Field(min_length=1, max_length=200)
-    available: bool  # 必须明确本包可投入状态，不从全局状态推断
-
-
-class Team(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    members: list[TeamMember] = Field(default_factory=list, max_length=300)
-    arrival_commitment: bool = False
 
 
 def _key(index, company):
@@ -110,8 +103,9 @@ def apply_facts(p, index, cp):
     full = cp
     states = fact_state(p, index, full)
     result = cp.model_copy(deep=True)
-    context = {'deadline': p.deadline, 'commercial': {}, 'personnel_candidates': [x.model_dump(exclude={'id_no'}) for x in full.personnel
-                                       if x.status == 'approved']}
+    people = {x.id: x for x in full.personnel if x.status == 'approved'}
+    context = {'deadline': p.deadline, 'commercial': {},
+               'personnel_candidates': [x.drafting_data() for x in people.values()]}
     for kind, state in states.items():
         saved = state['confirmation']
         if not saved or state['stale']:
@@ -119,7 +113,6 @@ def apply_facts(p, index, cp):
                 result.authorized_rep = result.authorized_rep_title = ''
             continue
         data = saved['data']
-        people = {x.id: x for x in full.personnel if x.status == 'approved'}
         if kind == 'commercial':
             context[kind] = data
         elif kind == 'authorization' and data.get('mode') == 'legal':
@@ -130,7 +123,8 @@ def apply_facts(p, index, cp):
             person = people.get(data['person_id'])
             if person:
                 result.authorized_rep, result.authorized_rep_title = person.name, data['title']
-                context[kind] = {'mode': 'agent', 'legal_attachments': data.get('legal_attachments', []),
+                context[kind] = {'mode': 'agent', 'person_id': person.id,
+                                 'legal_attachments': data.get('legal_attachments', []),
                                  'name': person.name, 'title': data['title'],
                                  'attachments': data.get('identity_attachments', [])}
         else:
@@ -138,9 +132,10 @@ def apply_facts(p, index, cp):
             for member in data['members']:
                 person = people.get(member['person_id'])
                 if person:
-                    members.append({**member, 'name': person.name})
+                    members.append({**member, 'tier': tier_of(member), 'name': person.name})
                     next(x for x in result.personnel if x.id == person.id).available = member['available']
             context[kind] = {**data, 'members': members}
+            context['personnel_candidates'] = []  # 起草只使用本包已选团队，不混入其余候选
     result.bid_context = context
     return result
 
@@ -171,11 +166,17 @@ def save_facts(s, p, index, cp, kind, data, actor):
             raise ValueError('本人响应不能同时指定代理人')
     elif kind == 'authorization' and not validated['title'].strip():
         raise ValueError('请填写被授权人职务')
-    people = {x.id: x for x in cp.personnel if x.status == 'approved'}
+    if kind == 'team':
+        if sum(m['tier'] == LEAD for m in validated['members']) > 1:
+            raise ValueError('本包只能选择一名项目负责人')
+        validated['members'].sort(key=lambda m: m['tier'] != LEAD)
+    people = {x.id: x for x in cp.personnel if x.status == 'approved' and x.id and x.name.strip()}
     ids = ([validated['person_id']] if validated.get('mode') == 'agent'
            else [x['person_id'] for x in validated.get('members', [])])
-    if len(ids) != len(set(ids)) or any(x not in people for x in ids):
-        raise ValueError('人员必须属于本企业且已审核，不允许重复选择')
+    if any(x not in people for x in ids):
+        raise ValueError('请从当前企业人员库选择已审核且有姓名的人员')
+    if kind == 'team' and len(ids) != len(set(ids)):
+        raise ValueError('授权委托人可以兼任团队岗位，但同一人在项目团队中只能选择一次')
     if kind == 'authorization':
         person = people.get(validated['person_id'])
         legal = {a for c in cp.certificates if c.status == 'approved' and c.cert_type == '身份证明'
@@ -268,8 +269,13 @@ def _requirements(path, mtime, size, package_json):
     with tempfile.TemporaryDirectory(prefix='jb-preparation-') as folder:
         files = package_files(path, package, workdir=folder)
         sources, _ = requirement_sources(TRM(), package, files.spec_docs)
+        try:
+            columns = summary_columns(files.main_doc)
+        except (BadZipFile, PackageNotFoundError, InvalidXmlError, XMLSyntaxError,
+                OSError, ValueError, KeyError, IndexError):
+            columns = []  # 表头无法预览时仍须保留规范书中的岗位人数要求
         if package.uses_quote_spec:
-            return sources, []
+            return sources, [], columns
         roles = []
         for spec_path in dict.fromkeys(files.spec_docs.values()):
             for table in Document(spec_path).tables:
@@ -285,22 +291,26 @@ def _requirements(path, mtime, size, package_json):
                         roles.append({'role': role, 'count': int(number),
                                       'requirement': '；'.join(dict.fromkeys(values)),
                                       'source': Path(spec_path).name})
-        return sources, roles
+        return sources, roles, columns
 
 
-def requirements(p, index):
+def _package_requirements(p, index):
     trm = TRM.model_validate(p.trm_confirmed or p.trm)
     try:
         st = Path(p.zip_path).stat()
         return _requirements(p.zip_path, st.st_mtime_ns, st.st_size,
                              trm.packages[index].model_dump_json())
-    except (OSError, ValueError, KeyError):
-        return {}, []
+    except (OSError, ValueError, KeyError, BadZipFile):
+        return {}, [], []
+
+
+def requirements(p, index):
+    return _package_requirements(p, index)[:2]
 
 
 def state(s, p, index, cp):
     from .workflow import inputs, latest, material_selection, relationship_state
-    revision = inputs(s, p, cp.name)[2]
+    trm, _, revision = inputs(s, p, cp.name, index)
     artifact = latest(p, index)
     task = s.get(Task, artifact['id']) if artifact and artifact['profile'] == cp.name else None
     result = task.result or {} if task else {}
@@ -314,7 +324,7 @@ def state(s, p, index, cp):
                 group['items'].append({'message': message, 'file': filename})
             if group['id'] == 'registration' and any(w in message for w in ('助理工程师', '技术员')):
                 groups['statistics']['items'].append({'message': '企业助理工程师和技术员人数', 'file': filename})
-    sources, roles = requirements(p, index)
+    sources, roles, columns = _package_requirements(p, index)
     for detail in result.get('gap_details', {}).get('team', []):
         groups['team']['items'].append({'message': detail['message'],
             'file': f"{result.get('summary', {}).get('technical', '技术文件')} · 原段落{detail['paragraph']}"})
@@ -333,11 +343,25 @@ def state(s, p, index, cp):
     team = facts['team']
     if team['confirmation'] and not team['confirmation']['data'].get('members'):
         groups['team']['current_notes'].append('原记录为空团队，已停止作为有效确认；请从已有人员中选择或让AI推荐')
-    team_issues = team_blockers(p, index, cp)
+    preview = summary_preview(columns, approved.personnel, p.deadline or
+                              trm.key_terms.bid_deadline or trm.key_terms.bid_deadline_text)
+    team_issues = assignment_issues(team) + team_blockers(p, index, cp)
     groups['team']['current_notes'] += team_issues
     if team_issues:
         groups['team']['complete'] = False
         groups['team']['status'] = '待完善团队安排'
+    elif team['confirmation']:
+        # 选人已完成，但原表仍有空值：准备清单留待核对，不将资料缺项作为未任命处理。
+        names = {x.id: x.name for x in approved.personnel}
+        for member in team['confirmation']['data']['members']:
+            person_id = member['person_id']
+            missing = [*preview['missing'].get(person_id, []),
+                       *(label for key, label in preview['assignments'].items() if not member.get(key))]
+            if missing:
+                groups['team']['complete'] = False
+                groups['team']['status'] = '已选人，汇总表待补充'
+                groups['team']['current_notes'].append(
+                    f"{names[person_id]}（{member['role']}）缺少：{'、'.join(missing)}")
     groups['team']['current_notes'].append(f'知识库有{len(approved.personnel)}名已审核候选；不代表已确认本包投入')
     groups['relationship']['status'] = ('已确认' if relationship['confirmation'] and not relationship['stale'] else '待本次确认')
     groups['relationship']['complete'] = bool(relationship['confirmation'] and not relationship['stale'])
@@ -345,7 +369,6 @@ def state(s, p, index, cp):
     groups['statistics']['status'] = '已录入，待核对口径' if not missing_stats else '统计字段待核对'
     missing_registration = [label for label in REGISTRATION if not cp.registration.get(label) or not (
         cp.registration[label].value or cp.registration[label].not_applicable and cp.registration[label].reason)]
-    trm = TRM.model_validate(p.trm_confirmed or p.trm)
     formats = '\n'.join(block.title + '\n' + '\n'.join(block.paragraphs) for block in trm.format_blocks)
     if '是否控股' in formats or '股权关系' in formats:
         missing_registration.extend(x.name + '的控股情况' for x in cp.shareholders if x.controlling is None)
@@ -377,12 +400,9 @@ def state(s, p, index, cp):
     if commercial['current_notes']:
         commercial['complete'] = False
         commercial['status'] = '待核对本包声明或证明' if not facts['commercial']['stale'] else '资料有变化，需重新确认'
-    if re.search('授权委托书|授权书|委托代理人', formats):
-        required.add('authorization')
+    required.update(('authorization', 'team'))
     if relationship['options'] or '与国家电网公司系统人员关系说明' in formats:
         required.add('relationship')
-    if roles or re.search('拟委任|主要人员|项目团队', formats):
-        required.add('team')
     if re.search('员工总|技术人员数|人员统计|高级工程师|助理工程师', formats):
         required.add('statistics')
     if registration_requirements:
@@ -402,6 +422,7 @@ def state(s, p, index, cp):
             'attachments': [a.model_dump() for a in attachments.list_attachments(s, cp.name)],
             'missing_dates': [x.model_dump() for x in perfs],
             'roles': roles,
+            'team_summary': preview,
             'team_requirements': [{'id': k, 'text': v} for k, v in sources.items()
                                   if k.startswith('req-spec') and any(w in v for w in
                                       ('人员', '岗位', '学历', '社保', '工作经验'))],
@@ -411,7 +432,7 @@ def state(s, p, index, cp):
 def save(s, p, index, cp, kind, payload, actor):
     from .workflow import inputs
     ensure_idle(s, p)
-    if payload.get('revision') != inputs(s, p, cp.name)[2]:
+    if payload.get('revision') != inputs(s, p, cp.name, index)[2]:
         raise ValueError('资料已被更新，请刷新任务后重新核对，避免覆盖他人的修改')
     data = payload.get('data', {})
     if kind in ('authorization', 'team', 'commercial'):

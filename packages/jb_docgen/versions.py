@@ -9,6 +9,8 @@ from jb_store import projects as pm
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .workflow import package_identity
+
 CST = timezone(timedelta(hours=8))
 
 
@@ -29,6 +31,7 @@ def reserve(s: Session, project: Project, pkg_index: int,
     label = ' '.join(filter(None, [pkg.sub_no, pkg.pkg_no])) or f'第 {pkg_index + 1} 包'
     return {'version': version, 'generated_at': at.isoformat(),
             'pkg_index': pkg_index, 'package_label': label,
+            'package_identity': package_identity(trm, pkg_index),
             'filename_prefix': f'{title}_{package}_V{version:03d}_{at:%Y%m%d-%H%M%S}'}
 
 

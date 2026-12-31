@@ -15,6 +15,7 @@ export interface FieldSpec {
   required?: boolean
   width?: number            // 表格列宽；不设则不在表格显示（只在表单）
   hint?: string
+  group?: string
 }
 export interface KindSpec {
   kind: KbKind
@@ -26,6 +27,7 @@ export interface KindSpec {
 
 const STATUS: FieldSpec = { key: 'status', label: '审核', type: 'select', options: ['approved', 'draft'], width: 84 }
 const SOURCE: FieldSpec = { key: 'source', label: '出处', type: 'text', hint: '建档依据（文件名/页码），便于人工核对' }
+const group = (name: string, fields: FieldSpec[]) => fields.map(field => ({ ...field, group: name }))
 
 export const KIND_SPECS: KindSpec[] = [
   {
@@ -47,20 +49,59 @@ export const KIND_SPECS: KindSpec[] = [
   },
   {
     kind: 'personnel', title: '人员', attachmentKind: 'person',
-    note: '请按本包要求准备身份证、学历证、职称证书、资格证书、社保证明、劳动合同和服务项目证明等材料，并核对社保缴纳单位是否符合要求。',
+    note: '每人只需建档一次。投标时从已审核人员中选择项目负责人、授权委托人和其他主要人员。授权委托人可兼任团队岗位，不必重复建档。',
     fields: [
       { key: 'name', label: '姓名', required: true, width: 100 },
-      { key: 'title', label: '职务/职称', width: 140 },
-      { key: 'major', label: '专业' },
-      { key: 'graduation_date', label: '毕业日期（证书载明）', type: 'date' },
-      { key: 'relevant_experience_years', label: '相关工作年限', type: 'number', hint: '依有效经历证明录入，不按年龄推算' },
-      { key: 'experience_source', label: '相关经历证明及年限计算依据', type: 'textarea' },
+      { key: 'department', label: '所在部门', width: 110 },
+      { key: 'employer', label: '工作单位' },
+      { key: 'position', label: '现任职务（单位）', width: 140 },
+      { key: 'title', label: '专业技术职称', width: 120 },
+      { key: 'major', label: '专业', width: 120 },
       { key: 'education', label: '学历', width: 90 },
-      { key: 'social_insurance_unit', label: '社保缴纳单位', width: 160 },
-      { key: 'available', label: '能否参加项目', type: 'bool3', width: 90 },
-      { key: 'credentials', label: '证件', type: 'tags', options: ['身份证', '学历证', '职称证书', '资格证书', '社保证明', '劳动合同', '服务项目证明'], width: 240 },
-      { key: 'social_insurance_months', label: '社保缴纳月份（如 2026-10）', type: 'tags', width: 220 },
+      { key: 'available', label: '能否参加项目', type: 'bool3', width: 110 },
       STATUS, SOURCE,
+      ...group('身份与联系方式', [
+        { key: 'gender', label: '性别' }, { key: 'birth_date', label: '出生日期', type: 'date' },
+        { key: 'age', label: '核实年龄（周岁）', type: 'number' },
+        { key: 'age_as_of', label: '年龄基准日', type: 'date', hint: '与投标截止日一致才使用核实年龄，否则按完整出生日期计算。' },
+        { key: 'id_no', label: '身份证号码' }, { key: 'phone', label: '联系电话' },
+        { key: 'email', label: '电子邮箱' }, { key: 'address', label: '通讯地址' },
+      ]),
+      ...group('教育与职称证书', [
+        { key: 'degree', label: '学位' }, { key: 'school', label: '毕业院校' },
+        { key: 'graduation_major', label: '所学专业' }, { key: 'graduation_date', label: '毕业日期', type: 'date' },
+        { key: 'title_level', label: '职称等级' }, { key: 'title_major', label: '职称专业' },
+        { key: 'title_number', label: '职称证书编号' }, { key: 'title_issuer', label: '职称发证单位' },
+        { key: 'title_date', label: '职称取得时间', type: 'date' },
+      ]),
+      ...group('执业资格与注册信息', [
+        { key: 'qualification_type', label: '资格证书类别' },
+        { key: 'qualification_name', label: '资格证书名称', width: 150 }, { key: 'qualification_level', label: '资格级别' },
+        { key: 'qualification_number', label: '资格证书编号' }, { key: 'qualification_major', label: '资格证书专业' },
+        { key: 'qualification_issuer', label: '发证机关' }, { key: 'qualification_issue_date', label: '发证日期', type: 'date' },
+        { key: 'qualification_valid_until', label: '证书有效期至' }, { key: 'registration_number', label: '注册编号' },
+        { key: 'registration_unit', label: '注册单位' }, { key: 'registration_major', label: '注册专业' },
+        { key: 'safety_certificate_number', label: '安全生产考核合格证号' },
+      ]),
+      ...group('工作年限与个人业绩', [
+        { key: 'first_employment', label: '参加工作时间' },
+        { key: 'working_years', label: '总工作年限（年）', type: 'number' },
+        { key: 'working_years_as_of', label: '总工作年限基准日', type: 'date', hint: '基准日须与本包投标截止日一致。' },
+        { key: 'relevant_experience_years', label: '相关工作年限（年）', type: 'number' },
+        { key: 'work_experience', label: '工作经历', type: 'textarea' },
+        { key: 'achievements', label: '主要个人业绩', type: 'textarea' },
+        { key: 'experience_source', label: '相关经历证明及年限计算依据（内部核对）', type: 'textarea' },
+      ]),
+      ...group('社保与证件', [
+        { key: 'pension_insurance', label: '养老保险缴纳情况' },
+        { key: 'social_insurance_unit', label: '社保缴纳单位' },
+        { key: 'social_insurance_months', label: '社保缴纳月份（如 2026-10）', type: 'tags' },
+        { key: 'credentials', label: '证件材料', type: 'tags', options: ['身份证', '学历证', '职称证书', '资格证书', '社保证明', '劳动合同', '服务项目证明'] },
+      ]),
+      ...group('汇总表扩展字段', [
+        { key: 'remark', label: '汇总表备注（会写入投标文件）', type: 'textarea' },
+        { key: 'summary_fields', label: '其他表头与对应值', type: 'kv', hint: '每行一个“原表头=值”。多级列用“上级表头/子表头=值”。仅补充未识别的列，不覆盖已有字段及本包任命。' },
+      ]),
     ],
   },
   {

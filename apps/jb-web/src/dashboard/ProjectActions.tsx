@@ -23,7 +23,7 @@ function AssignProject({ project, close }: { project: Project; close: () => void
   })
   const assign = useMutation({
     mutationFn: () => api.assign(project.id, id, owner?.id ?? null),
-    onSuccess: () => { message.success('已更新项目负责人'); close() },
+    onSuccess: () => { message.success('已更新内部经办人'); close() },
     onError: e => message.error(errorMessage(e)),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['projects', 'index'] })
@@ -32,12 +32,15 @@ function AssignProject({ project, close }: { project: Project; close: () => void
   })
   const changed = (owner?.id ?? null) !== (project.assignee?.id ?? null)
   const options = people.data ?? []
-  return <Modal open title={admin ? '设置项目负责人' : owner ? '取消认领' : '认领项目'}
+  return <Modal open title={admin ? '设置内部经办人' : owner ? '取消认领' : '认领项目'}
     onCancel={close} confirmLoading={assign.isPending} onOk={() => assign.mutate()} okText="确认" cancelText="取消"
     okButtonProps={{ disabled: changed || id === (owner?.id ?? null) }}>
     <p>{project.batch_name || project.filename}</p>
-    {changed ? <Alert type="warning" message="负责人已变化，请关闭后重新核对" /> : admin ?
-      <Select aria-label="项目负责人" style={{ width: '100%' }} showSearch allowClear filterOption={false}
+    <p>内部经办人只负责系统待办，不写入标书。请在{projectReady(project) && project.confirmed
+      ? <Link to={projectUrl(project.id, 'workbench', {}, 'prepare')} onClick={close}>准备投标文件</Link>
+      : '“准备投标文件”'}中从企业人员库选择项目负责人、授权委托人和其他主要人员。</p>
+    {changed ? <Alert type="warning" message="内部经办人已变化，请关闭后重新核对" /> : admin ?
+      <Select aria-label="内部经办人" style={{ width: '100%' }} showSearch allowClear filterOption={false}
         disabled={assign.isPending} placeholder="未分配，输入姓名或账号搜索" value={id}
         onSearch={setSearch} onChange={v => setId(v ?? null)} loading={people.isLoading}
         notFoundContent={people.isError ? '暂时无法读取成员' : '未找到启用的成员'}
@@ -70,7 +73,7 @@ export function Assignee({ project }: { project: Project }) {
   const admin = user.role === 'admin'
   const editable = !project.outcome && (admin || !project.assignee || project.assignee.id === user.id)
   const label = project.assignee?.name || (editable && !admin ? '认领项目' : '未分配')
-  return <>{editable ? <button className="jb-assignee" onClick={() => setOpen(true)} title={admin ? '调整项目负责人' : '管理我的认领'}>
+  return <>{editable ? <button className="jb-assignee" onClick={() => setOpen(true)} title={admin ? '调整内部经办人' : '管理我的认领'}>
     <UserOutlined /> {label}</button> : <span className="jb-muted">{label}</span>}
     {open && <AssignProject project={project} close={() => setOpen(false)} />}</>
 }

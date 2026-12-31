@@ -20,7 +20,7 @@ def collect_evidence(s, cp, kind, item_id=''):
     for record in records:
         if record is None:
             continue
-        text = (json.dumps(record.model_dump(), ensure_ascii=False) if kind == 'team' else
+        text = (json.dumps(record.drafting_data(), ensure_ascii=False) if kind == 'team' else
                 getattr(record, 'source', '') + '\n' + getattr(record, 'text', ''))
         if kind == 'registration' and not any(w in text for w in ('主管部门', '批准部门', '批准文号', '股东', '出资', '登记', '营业')):
             continue

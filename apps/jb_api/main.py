@@ -342,32 +342,44 @@ def _load_trm_profile(project_id: str, profile: str):
 
 @app.post("/api/projects/{project_id}/generate", status_code=202)
 def generate_docs(project_id: str, profile: str, background: BackgroundTasks, pkg_index: int = 0,
-                  product_model: Optional[str] = None, with_draft: bool = True, allow_incomplete: bool = False):
+                  product_model: Optional[str] = None, with_draft: Optional[bool] = None,
+                  allow_incomplete: bool = False, retry_of: str = ''):
     """生成商务/技术文件（异步任务；with_draft 时先由写作 Agent 起草）。轮询 /api/tasks/{id}。"""
-    trm, _ = _load_trm_profile(project_id, profile)
-    if not 0 <= pkg_index < len(trm.packages):
-        raise HTTPException(400, "所选采购包不存在，请重新选择")
     with session() as s:
         p = pm.lock_for_document_task(s, project_id)
         if p is None:
             raise HTTPException(404, "项目不存在")
         if pm.active_task_id(s, project_id, pm.DOCUMENT_TASKS):
             raise HTTPException(409, "项目已有解析或生成任务，请等待任务完成")
+        if not (p.trm_confirmed or p.trm):
+            raise HTTPException(409, "采购文件解析结果尚未就绪")
+        trm = TRM.model_validate(p.trm_confirmed or p.trm)
+        if not 0 <= pkg_index < len(trm.packages):
+            raise HTTPException(400, "所选采购包不存在，请重新选择")
+        cp = kb_repo.load_profile(s, profile)
+        if cp is None:
+            raise HTTPException(404, "企业档案不存在")
         try:
-            workflow.selected_profile(p, pkg_index, kb_repo.load_profile(s, profile))
+            if retry_of:
+                saved_draft, product_model = generation_tasks.retry_options(
+                    s, p, trm, retry_of, au.current_actor(), profile, pkg_index)
+                if with_draft is not None and with_draft != saved_draft:
+                    raise ValueError('AI 起草设置与原任务不一致，请返回准备资料重新生成')
+                with_draft = saved_draft
+            elif with_draft is None:
+                with_draft = True
+            workflow.selected_profile(p, pkg_index, cp)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
-        from jb_docgen.readiness import readiness
-        prepared = readiness(p, pkg_index, kb_repo.load_profile(s, profile))
-        if prepared['blockers']:
-            raise HTTPException(409, '请先完成招标核对：' + '；'.join(prepared['blockers']))
-        if prepared['confirmations'] and not allow_incomplete:
-            raise HTTPException(409, '请先完成投标准备：' + '；'.join(x['message'] for x in prepared['confirmations'])
-                                + '。如需提前查看，请明确选择“生成待完善草稿”。')
+        from jb_docgen.readiness import generation_error, readiness
+        prepared = readiness(p, pkg_index, cp)
+        if error := generation_error(prepared, allow_incomplete):
+            raise HTTPException(409, error)
         from jb_docgen.versions import reserve
         version = reserve(s, p, pkg_index)
         t = Task(project_id=project_id, kind="generate", actor=au.current_actor(), result={
-            **version, 'profile': profile,
+            **version, 'profile': profile, 'with_draft': with_draft,
+            'product_model': product_model or '', 'retry_of': retry_of,
             'generation_mode': 'incomplete_draft' if allow_incomplete else 'prepared',
             'preparation_snapshot': prepared})
         s.add(t)

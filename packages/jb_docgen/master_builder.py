@@ -653,74 +653,52 @@ def _fill_performances(doc, ctx: GenContext) -> None:
 
 def _fill_personnel(doc, ctx: GenContext) -> None:
     k = ctx.profile
-    colmap = [("姓名", "name"), ("现担任职务|职务/职称", "title"), ("^职务$", "role"),
-              ("职称", "title"), ("专业", "major"), ("学历", "education"),
-              ("证号", "number"), ("级别", "grade"), ("资格|证书|证明", "cred"),
-              ("层级", "tier"), ("岗位", "post"), ("工作经历|经历|年限", "exp"),
-              ("通讯|电话|联系", "contact"), ("备注", "remark")]
-    t = M.find_table(doc, ["岗位", "姓名", "职称", "层级", "现担任职务", "拟委任"])
-    fields = M.header_fields(t, colmap) if t is not None else set()
-    recs = []
-    def assignment(person):
-        saved = k.bid_context.get("reference_assignments", {}).get(person.id, {})
-        member = next((m for m in k.bid_context.get("team", {}).get("members", [])
-                       if m.get("person_id") == person.id and person.id), {})
-        role = saved.get("role") or member.get("role")
-        tier = saved.get("tier") or (("项目负责人" if role == "项目负责人"
-                                      else "其他主要人员") if role else None)
-        return role, tier
+    from .personnel_table import (
+        DEFAULT_HEADERS,
+        SUMMARY_TITLE,
+        dated_values,
+        deadline,
+        default_rows,
+        fill_summary,
+        find_resume,
+        find_summary,
+    )
+    from .team import LEAD, roster
 
-    def dated(value, as_of):
-        def day(text):
-            match = re.search(r"(\d{4})[-年/.](\d{1,2})[-月/.](\d{1,2})", text or "")
-            return tuple(map(int, match.groups())) if match else None
-        target = day(ctx.trm.key_terms.bid_deadline or ctx.trm.key_terms.bid_deadline_text)
-        return value if target is not None and day(as_of) == target else None
-
-    for x in k.personnel:
-        title = x.title or todo(f"{x.name}职称")
-        role, tier = assignment(x)
-        # 岗位只写本包已确认的安排；不能沿用格式表预填的岗位（那会把未安排的人写成"技术总负责人"）。
-        recs.append({"name": x.name, "title": title if "name" in fields else f"{x.name}（{title}）",
-                     "role": role or todo(f"{x.name} 本项目职务"),
-                     "tier": tier or todo(f"{x.name} 本项目岗位及层级"),
-                     "post": role or todo(f"{x.name} 本项目岗位"),
-                     "major": x.major or None, "education": x.education or None,
-                     "number": x.qualification_number or todo(f"{x.name} 资格证书编号"),
-                     "grade": x.qualification_level or todo(f"{x.name} 资格证书级别"),
-                     "cred": x.qualification_name or "、".join(x.credentials) or None,
-                     "exp": todo(f"{x.name} 工作经历"),
-                     "contact": todo(f"{x.name} 联系方式"), "remark": "", "_role": M.norm(role or "")})
-    # 格式表按行预设岗位时：已确认该岗位的人排到对应行；无人安排的预设岗位明确标出，不静默删除。
-    prescribed = [r for r in M.column_texts(t, colmap, "post") if r] if t is not None else []
-    uncovered: list[str] = []
-    if prescribed:
-        order = {r: i for i, r in enumerate(prescribed)}
-        recs.sort(key=lambda rec: order.get(rec["_role"], len(order)))
-        covered = {rec["_role"] for rec in recs}
-        uncovered = [r for r in prescribed if r not in covered]
-    if t is not None and (not recs or M.fill_by_header(t, recs, colmap)):
-        last = t._tbl
+    summary = find_summary(doc)
+    if summary is not None:
+        people, uncovered = fill_summary(summary, ctx)
+        last = summary.table._tbl
         if uncovered:
             last = M.insert_paragraph_after(
                 doc, last, todo("格式表预设岗位尚未安排人员：" + "、".join(uncovered)))._p
     else:
-        p = M.find_paragraph(doc, r"技术人员|项目经理|项目团队|主要人员")
-        last = M.insert_heading_after(doc, p._p if p is not None else M.last_body_element(doc), "主要技术人员", level=2)._p
-        last = M.insert_table_after(doc, last, ["序号", "姓名", "职务/职称", "专业", "证件材料"],
-                                    [[str(i + 1), x.name, x.title or todo(f"{x.name}职称"), x.major, "、".join(x.credentials)]
-                                     for i, x in enumerate(k.personnel)], like=t)._tbl
-    if not recs:
+        people = roster(k)
+        caption = M.find_paragraph(doc, r"人员(?:情况)?(?:汇总|一览|配置|配备)表|项目管理机构组成表")
+        if caption is None:
+            anchor = M.find_paragraph(doc, r"项目团队情况|主要技术人员|项目团队")
+            if anchor is None:
+                anchor = doc.add_heading('项目团队情况', level=1)
+            caption = M.insert_heading_after(doc, anchor._p, SUMMARY_TITLE, level=2)
+        else:
+            M.insert_paragraph_after(doc, caption._p, todo('人员汇总表原件无法安全填充，请核对原表及以下草稿'))
+        last = M.insert_table_after(doc, caption._p, DEFAULT_HEADERS, default_rows(ctx))._tbl
+    if not people:
         M.insert_paragraph_after(doc, last, todo("拟投入人员清单及七件套材料"))
         return
-    resume = M.find_table(doc, ["姓名", "学历", "参加工作时间"], min_hits=3,
-                          head_rows=3)
+    resume = find_resume(doc)
     resume_template = None
     if resume is not None:
         resume_template = copy.deepcopy(resume._tbl)
         last = resume._tbl.getprevious()
         resume._tbl.getparent().remove(resume._tbl)
-    for x in k.personnel:
+    previous_tier = None
+    for x, member in people:
+        tier = member.get('tier')
+        if tier and tier != previous_tier and resume_template is not None:
+            group = '项目经理简历及证明文件' if tier == LEAD else '其他主要人员及证明文件'
+            last = M.insert_heading_after(doc, last, group, level=3)._p
+        previous_tier = tier
         last = M.insert_heading_after(doc, last, x.name,
                                       level=4 if resume_template is not None else 3)._p
         if resume_template is not None:
@@ -728,17 +706,19 @@ def _fill_personnel(doc, ctx: GenContext) -> None:
             last.addnext(element)
             personal = Table(element, doc._body)
             # 项目岗位只取本包已确认安排，不把企业职称当成项目职务。
-            _, tier = assignment(x)
-            age = dated(x.age, x.age_as_of)
-            years = dated(x.working_years, x.working_years_as_of)
+            age, years = dated_values(x, deadline(ctx))
+            role = member.get('role') or todo(f"{x.name} 本项目岗位")
             M.set_kv_cells(personal, {
                 "姓名": x.name,
                 "层级": tier or todo(f"{x.name} 本项目岗位及层级"),
                 "学历": x.education or todo(f"{x.name} 学历"),
                 "性别": x.gender or todo(f"{x.name} 性别"),
-                "年龄": str(age) if age is not None else todo(f"{x.name} 年龄及计算基准日"),
+                "拟任职务": role, "拟任岗位": role, "项目职务": role,
+                "职称": x.title or todo(f"{x.name} 职称"),
+                "专业": x.major or todo(f"{x.name} 专业"),
+                "年龄": age or todo(f"{x.name} 年龄及计算基准日"),
                 "参加工作时间": x.first_employment or todo(f"{x.name} 参加工作时间"),
-                "工作年限": f"{years:g}年" if years is not None else todo(f"{x.name} 工作年限及依据"),
+                "工作年限": years or todo(f"{x.name} 工作年限及依据"),
             })
             last = element
             history = [{"project": record.project or todo(f"{x.name} 个人项目名称"),
@@ -880,8 +860,8 @@ def _technical_headings(doc) -> None:
                 paragraph, [(re.compile(r"[（(]如有[，,]\s*格式自拟[）)]"), "")]
             )
             M.mark_heading(paragraph, 2)
-        elif re.match(r"^表[12]\s*.*(?:人员汇总表|人员简历表)", paragraph.text.strip()):
-            M.mark_heading(paragraph, 3)
+        elif re.match(r"^(?:表[12]\s*)?(?:拟委任的)?主要人员(?:汇总|简历)表", M.norm(paragraph.text)):
+            M.mark_heading(paragraph, 2)
 
 
 def _insert_boilerplates(doc, ctx: GenContext) -> None:
@@ -918,6 +898,8 @@ def build_technical(ctx: GenContext, master_path: str, out_path: str) -> tuple[b
         fill_spec(sd, product_for_spec(ctx.pkg, sd, ctx.product)) for sd in ctx.pkg.spec_docs
     ]
     _fill_deviation(doc, results, ctx)
+    # 只从技术册原件定位团队表。后续嵌入的规范书也可能包含同名表格或履历示例。
+    _fill_personnel(doc, ctx)
     last = _fill_params(doc, ctx, results)
     dedicated = M.find_paragraph(doc, r"^\d+[.．、].*采购文件.*技术规范书.*其他应提交")
     if dedicated is not None and last is dedicated._p:
@@ -926,7 +908,6 @@ def build_technical(ctx: GenContext, master_path: str, out_path: str) -> tuple[b
     else:
         append_spec_responses(doc, last, ctx, preserve_columns=True)
     _fill_performances(doc, ctx)
-    _fill_personnel(doc, ctx)
     _fill_certs(doc, ctx)
     _insert_drafts(doc, ctx)
     _insert_boilerplates(doc, ctx)

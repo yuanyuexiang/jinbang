@@ -137,8 +137,8 @@ def _facts_block(profile: CompanyProfile) -> tuple[str, set[str]]:
     confirmed = {key: context[key] for key in ('authorization', 'team') if context.get(key)}
     if confirmed:
         lines.append(f"[来源:fact-bid-confirmed] 本包已确认事项：{confirmed}。"
-                     "authorization仅为签字授权，不能推断为项目负责人或团队成员；"
-                     "只有team.members中非空的岗位安排才是已确认团队。资格仍须证据核验。")
+                     "authorization只确认签署身份。团队以team.members的岗位为准；同一person_id出现于两处表示兼任，"
+                     "按团队岗位写入技术文件，不因授权增加或排除人员，不输出内部ID。资格仍须证据核验。")
     for person in context.get('personnel_candidates', []):
         lines.append(f"[来源:fact-candidate-{person['id']}] 知识库候选（未承诺本包投入）：{person}")
     for item in context.get('personnel_evidence', []):
@@ -152,7 +152,7 @@ def _facts_block(profile: CompanyProfile) -> tuple[str, set[str]]:
         ("product", profile.products), ("report", profile.test_reports),
     ):
         for i, record in enumerate(records):
-            data = record.model_dump(exclude_none=True)
+            data = record.drafting_data() if category == 'person' else record.model_dump(exclude_none=True)
             lines.append(f"[来源:fact-{category}-{i}] {data}")
     text = "\n".join(lines)
     return text, set(_NUM.findall(text))
@@ -192,7 +192,7 @@ def _prompt(section: DraftSection, pkg: PackageTRM, facts: str, chunks: list[tup
 10. 每个含数字的分句必须紧跟来源。拟定步骤、里程碑和相对进度用中文序号及阶段名称，不写无依据的数字。不输出来源ID本身作为正文内容。
 11. 不输出占位符示例、写作规则或“对无证据内容保留待补充”等编辑说明，直接写本项目实质响应。
 12. fact-bid-confirmed 是本包经用户确认的安排，不得再次笼统要求提供已确认名单或到岗承诺。结合人员毕业日期、相关工作年限及经历出处核验资格；缺项写具体人名和字段，不能把选定人员直接说成资格全部满足。
-13. 授权代表仅负责签字授权，绝不能默认担任项目负责人或履约统筹。候选人员已有学历、专业和证件不重复索要；尚未选定团队时使用岗位描述，不替企业任命人员。团队事实集中引用“本次项目团队与资格核对”，不要在每节重复列整套材料。
+13. 授权代表可兼任本包明确任命的岗位，不能仅凭授权推断其为项目负责人或团队成员。候选人员已有学历、专业和证件不重复索要；尚未选定团队时使用岗位描述，不替企业任命人员。团队事实集中引用“本次项目团队与资格核对”，不要在每节重复列整套材料。
 14. 入场安规考试、采购人面试、入场保密协议签署记录属于执行安排；除非本包原文明确要求投标时提交，否则写入场前组织、采购人核验的步骤，不作为投标前缺项。
 只输出章节正文。"""
 

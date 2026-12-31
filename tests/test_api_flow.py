@@ -2,6 +2,7 @@
 import os
 
 import pytest
+from bid_fixtures import appoint_people
 
 WS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SAMPLE = os.path.join(WS, "服务/1/国网江苏省电力有限公司2026年服务第四次公开招标采购_招标文件包.zip")
@@ -50,6 +51,7 @@ def test_full_flow(client):
     trm["packages"][0]["spec_docs"] = [{"source": "合成生命周期测试规范", "n_paragraphs": 20}]
     with session() as s:
         s.get(Project, pid).trm_confirmed = trm
+        appoint_people(s, s.get(Project, pid), '测试企业')
     g = client.post(f"/api/projects/{pid}/generate", params={"profile": "测试企业", "pkg_index": 0, "with_draft": False, "allow_incomplete": True})
     assert g.status_code == 202, g.text
     gt = client.get(f"/api/tasks/{g.json()['task_id']}").json()

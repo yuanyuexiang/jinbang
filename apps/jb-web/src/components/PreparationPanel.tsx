@@ -1,21 +1,23 @@
 import { errorMessage, taskMessageLabel } from '../uiLabels'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, Button, Card, Checkbox, Collapse, Drawer, Form, Input, Modal, Radio, Select, Space, Table, Tag, Typography, message } from 'antd'
-import { api, FactSuggestions, PreparationState, PreparationTask, BidMember, Person } from '../api'
+import { Alert, Button, Card, Collapse, Drawer, Form, Input, Modal, Radio, Select, Space, Table, Tag, Typography, message } from 'antd'
+import { api, AttachmentSource, FactSuggestions, PreparationState, PreparationTask, BidMember, Person } from '../api'
 import CompanyFactsFields, { STAT_FIELDS } from './CompanyFactsFields'
 import CommercialFields from './CommercialFields'
+import AttachmentLink from './AttachmentLink'
 import RelationshipConfirmation from './RelationshipConfirmation'
 import { useProjectWorkspace } from './ProjectWorkspace'
-import { nextPreparationTask, preparationTasks } from './preparationTasks'
+import { bidPersonnel, memberTier, nextPreparationTask, preparationTasks } from './preparationTasks'
+import BidTeamFields from './BidTeamFields'
 import './PreparationPanel.css'
 import { projectUrl, taskFinished } from '../projectNavigation'
 import { useTask } from '../useTask'
 
 const LABELS: Record<string, string> = { ...Object.fromEntries(STAT_FIELDS), staff_as_of: '统计日期', staff_source: '统计依据', signed_date: '合同签约日期', shareholders: '股东出资明细' }
 const ACTIONS: Record<string, string> = {
-  commercial: '核对声明与证明', authorization: '核对授权', team: '完善团队安排', relationship: '确认人员关系',
+  commercial: '核对声明与证明', authorization: '选择授权委托人', team: '选择人员和角色', relationship: '确认人员关系',
   registration: '核对登记与股权', statistics: '填写人员统计', performance: '补录合同日期',
 }
 
@@ -74,11 +76,20 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
     return () => { active = false; setSuggesting(false) }
   }, [editor, id, profile, pkgIndex, disabled])
   const snapshot = editor?.snapshot
+  const roster = useMemo(() => bidPersonnel(data), [data])
+  const personnel = useMemo(() => snapshot && snapshot !== data ? bidPersonnel(snapshot) : roster, [snapshot, data, roster])
+  const { candidates, agentOptions, tiers } = personnel
+  const selectedAgent = candidates.find(p => p.id === personId)
+  const updateMembers = (nextMembers: Partial<BidMember>[]) => {
+    setDirty(true)
+    form.setFieldValue('members', nextMembers)
+    form.setFieldValue('arrival_commitment', false)
+  }
   const returnTo = projectUrl(id, 'workbench', { profile, pkgIndex }, 'prepare') + (editor ? '&task=' + encodeURIComponent(editor.kind) : '')
   const kbLink = (tab: string) => '/kb/' + encodeURIComponent(profile) + '?tab=' + tab + '&returnTo=' + encodeURIComponent(returnTo)
   const legal = snapshot?.profile.legal_person
   const legalFiles = new Set([...(snapshot?.profile.certificates ?? []).filter(x => x.status === 'approved' && x.cert_type === '身份证明'), ...(snapshot?.profile.personnel ?? []).filter(x => x.status === 'approved')].filter(x => legal && x.name === legal).flatMap(x => x.attachments ?? []))
-  const personLink = (person?: Person) => `/kb/${encodeURIComponent(profile)}?tab=personnel&item=${person?.id ?? 'new'}&returnTo=${encodeURIComponent(returnTo)}`
+  const personLink = (person?: Person) => `${kbLink('personnel')}&item=${encodeURIComponent(person?.id ?? 'new')}`
   const open = (kind: string, source = data) => {
     if (!source) return
     setEditor({ kind, snapshot: source })
@@ -92,7 +103,11 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
     if (kind === 'commercial' && source.facts.commercial?.stale && source.quote_items?.length) {
       form.setFieldValue('quote_basis_confirmed', false)
     }
-    if (kind === 'team' && (source.facts.team?.stale || !source.facts.team?.confirmation?.data.members?.length)) form.setFieldValue('arrival_commitment', false)
+    if (kind === 'team') {
+      const saved = source.facts.team?.confirmation?.data.members ?? []
+      form.setFieldValue('members', saved.map(m => ({ ...m, tier: memberTier(m) })))
+      if (source.facts.team?.stale || !saved.length) form.setFieldValue('arrival_commitment', false)
+    }
   }
   useEffect(() => {
     const target = params.get('task')
@@ -184,13 +199,19 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
     }
     message.info('建议已带入表单，尚未保存，请核对后保存')
   }
-  const candidates = snapshot?.profile.personnel.filter(x => x.status === 'approved') ?? []
   const selectedPerformance = snapshot?.profile.performances.find(x => x.id === itemId)
+  const sourceLink = ({ attachment_id: id, page }: AttachmentSource, label: string) => id
+    ? <AttachmentLink id={id} page={page} filename={snapshot?.attachments.find(a => a.id === id)?.filename || label} label={label} />
+    : <Typography.Text>{label}</Typography.Text>
   const attachmentsFor = (ids: string[] = []) => <Space wrap>{ids.map(key => {
     const attachment = snapshot?.attachments.find(x => x.id === key)
-    return attachment ? <a key={key} href={api.attachmentUrl(key)} target="_blank" rel="noreferrer">{attachment.filename}</a> : null
+    return attachment ? <AttachmentLink key={key} id={key} filename={attachment.filename} /> : null
   })}</Space>
-  const requiredCount = snapshot?.roles.reduce((n, r) => n + r.count, 0) ?? 0
+  const signed = data?.facts.authorization?.confirmation?.data
+  const who = (id?: string) => (id && roster.names.get(id)) || '待选择'
+  const agent = signed?.mode === 'legal' ? `法人本人 · ${data?.profile.legal_person}` : who(roster.agent?.id)
+  const dualRole = roster.agent && roster.tiers.get(roster.agent.id)
+  const teamNames = [...roster.tiers].map(([id, tier]) => ({ name: who(id), tier }))
   const row = (t: PreparationTask) => {
     const confirmation = data?.readiness.confirmations.find(c => c.task === t.id)
     const notes = t.current_notes?.length ? t.current_notes : confirmation ? [confirmation.message] : []
@@ -234,6 +255,12 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
     extra={<Button size="small" onClick={onCheck}>按本包核对资料</Button>}>
     {error && <Alert type="error" message={errorMessage(error)} action={<Button onClick={() => void refetch()}>重新读取</Button>} />}
     {groups && <>
+      <Typography.Text type="secondary">从<Link to={kbLink('personnel')}>企业资料 · 人员库</Link>的已审核档案中选人。授权委托人可兼任项目负责人或其他主要人员。</Typography.Text>
+      <div className="preparation-roster">
+        <Button type="link" disabled={disabled} onClick={() => open('authorization')}>授权委托人：{data?.facts.authorization?.stale ? '待重新确认' : agent}{dualRole && `（兼任${dualRole}）`}</Button>
+        <Button type="link" disabled={disabled} onClick={() => open('team')}>项目负责人：{data?.facts.team?.stale ? '待重新确认' : teamNames.find(m => m.tier === '项目负责人')?.name || '待选择'}</Button>
+        <Button type="link" disabled={disabled} onClick={() => open('team')}>其他主要人员：{data?.facts.team?.stale ? '待重新确认' : teamNames.filter(m => m.tier === '其他主要人员').map(m => m.name).join('、') || '待选择'}</Button>
+      </div>
       {groups.pending.map(row)}
       {!groups.pending.length && <Alert type="success" showIcon message="当前清单没有待确认或待核对事项。" />}
       {!!sections?.length && <Collapse size="small" ghost items={sections} />}
@@ -263,29 +290,28 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
           action={<Button onClick={() => discardThen(() => open(editor.kind))}>载入最新资料</Button>} />}
         {['statistics', 'registration', 'performance', 'team'].includes(editor.kind) && <Card size="small" title={editor.kind === 'team' ? 'AI 查找人员证明并推荐岗位' : '1. 已有资料中的相关记录'} extra={<Button loading={suggestionRunning} disabled={disabled || saving || stale || suggestionRunning || (editor.kind === 'performance' && !itemId)} onClick={() => void suggest()}>{suggestionRunning ? '正在整理资料' : suggestion ? '重新查找' : '查找已有资料'}</Button>}>
           <Typography.Paragraph type="secondary">系统先从本企业已有资料提取，来源和页码随建议带入，无需重复查找。多条同名建议请比较日期与原文后选择；不会覆盖已保存记录。{editor.kind === 'team' ? '核实并保存后，仅作为本包人员安排，不自动认定资格通过。' : '核实并保存后才更新企业资料。'}</Typography.Paragraph>
-          {editor.kind === 'registration' && <Collapse items={[{ key: 'files', label: '已提供的相关资料（可直接查看原件）', children: <Space direction="vertical">{snapshot.attachments.filter(a => /营业|信用|公示|股东|章程|补充|说明/.test(a.filename)).map(a => <a key={a.id} href={api.attachmentUrl(a.id)} target="_blank" rel="noreferrer">{a.filename}</a>)}<Link to={kbLink('attachments')}>查看附件库或补充资料</Link></Space> }]} />}
+          {editor.kind === 'registration' && <Collapse items={[{ key: 'files', label: '已提供的相关资料（可直接查看原件）', children: <Space direction="vertical">{snapshot.attachments.filter(a => /营业|信用|公示|股东|章程|补充|说明/.test(a.filename)).map(a => <AttachmentLink key={a.id} id={a.id} filename={a.filename} />)}<Link to={kbLink('attachments')}>查看附件库或补充资料</Link></Space> }]} />}
           {taskError && <Alert type="warning" showIcon message="暂时无法获取查找进度，正在重试" description={errorMessage(taskError)} />}
           {suggestionRunning && !taskError && <Alert type="info" showIcon message="本项目正在整理资料，已接续任务进度。您可以继续核对下方内容，无需重复点击。" />}
           {task && <Alert type={task.status === 'failed' ? 'error' : 'info'} message={task.message} />}
           {result && !suggestion && <Alert type="info" message="其他资料的检索已完成，现在可以开始本项检索。" />}
           {suggestion && <>
             <Typography.Paragraph>{suggestion.message}</Typography.Paragraph>
-            {suggestion.recommendations?.map((r, i) => <Card key={`person-${i}`} size="small" title={`${r.name} · ${r.role}（待确认建议）`} extra={<Button disabled={saving || disabled || stale || suggestion.revision !== snapshot.revision || members.some(x => x.person_id === r.person_id)} onClick={() => { setDirty(true); form.setFieldValue('members', [...members, { person_id: r.person_id, role: r.role }]); form.setFieldValue('arrival_commitment', false) }}>带入待确认团队</Button>}>
+            {suggestion.recommendations?.map((r, i) => <Card key={`person-${i}`} size="small" title={`${r.name} · ${r.role}（待确认建议）`} extra={<Button disabled={saving || disabled || stale || suggestion.revision !== snapshot.revision || !personnel.names.has(r.person_id) || members.some(x => x.person_id === r.person_id)} onClick={() => updateMembers([...members, { person_id: r.person_id, role: r.role, tier: memberTier(r) }])}>带入待确认团队</Button>}>
               <Typography.Paragraph>{r.reason}</Typography.Paragraph>
               <Typography.Paragraph>原文：{r.quote}</Typography.Paragraph>
-              <Typography.Text type="secondary">来源：{r.source}</Typography.Text>
-              {r.attachment_id && <a href={api.attachmentUrl(r.attachment_id)} target="_blank" rel="noreferrer"> 查看原件</a>}
+              <Typography.Text type="secondary">来源：{sourceLink(r, r.source)}</Typography.Text>
               <Typography.Paragraph>仍需核实：{r.missing.join('、') || '能否参加本包项目情况及岗位资格原件'}。建议不代表资格通过。</Typography.Paragraph>
             </Card>)}
             {suggestion.revision !== snapshot.revision && <Alert type="warning" message="资料已发生变化，请刷新本页并重新查找资料。" />}
             {suggestion.candidates.map((c, i) => <Card size="small" key={i} title={LABELS[c.field] ?? c.field} extra={<Button disabled={suggestion.revision !== snapshot.revision || saving || disabled || stale} onClick={() => apply(c)}>采用此记录（待保存）</Button>}>
               <pre style={{ whiteSpace: 'pre-wrap' }}>{Array.isArray(c.value) ? c.value.map(x => `${x.name}：出资 ${x.amount_wan ?? '未记载'} 万元；比例 ${x.ratio ?? '未记载'}%`).join('\n') : String(c.value)}</pre>
               <Typography.Paragraph>原文：{c.quote}</Typography.Paragraph>
-              {c.attachment_id ? <a href={api.attachmentUrl(c.attachment_id)} target="_blank" rel="noreferrer">{c.source}</a> : <Typography.Text>{c.source}</Typography.Text>}
+              {sourceLink(c, c.source)}
               <Typography.Paragraph type="secondary">{c.note}</Typography.Paragraph>
             </Card>)}
             {!suggestion.candidates.length && !suggestion.recommendations?.length && <Typography.Paragraph>没有找到可核实的记录。请查看原件，不能据此认定“不适用”。</Typography.Paragraph>}
-            <Collapse items={[{ key: 'coverage', label: '查看查找过的资料及未能读取的文件', children: <><ul>{suggestion.checked.map((x, i) => <li key={i}>{x.title}</li>)}</ul><ul>{suggestion.unreadable.map((x, i) => <li key={i}>{x}</li>)}</ul></> }]} />
+            <Collapse items={[{ key: 'coverage', label: '查看查找过的资料及未能读取的文件', children: <><ul>{suggestion.checked.map((x, i) => <li key={i}>{sourceLink(x, x.title)}</li>)}</ul><ul>{suggestion.unreadable.map((x, i) => <li key={i}>{x}</li>)}</ul></> }]} />
           </>}
         </Card>}
         {snapshot.tasks.find(t => t.id === editor.kind)?.items.length ? <Collapse items={[{ key: 'issues', label: snapshot.generation_stale ? '历史版本问题（不代表当前缺项）' : '查看关联文件中的原始提示', children: <ul>{snapshot.tasks.find(t => t.id === editor.kind)?.items.map((x, i) => <li key={i}>{x.message}<Typography.Text type="secondary">（{x.file}）</Typography.Text></li>)}</ul> }]} /> : null}
@@ -313,36 +339,28 @@ export default function PreparationPanel({ id, profile, pkgIndex, disabled, onSa
               <Link to={kbLink('main')}>核对法定代表人及职务</Link> · <Link to={kbLink('certificates')}>上传同名身份证明</Link>
               <Form.Item name="legal_attachments" label={String(legal || '法人未录入') + ' · 法人身份证明正反面'} extra="从同名的已审核人员附件或身份证明中核对后选择"><Select mode="multiple" options={snapshot.attachments.filter(x => legalFiles.has(x.id)).map(x => ({value:x.id, label:x.filename}))} /></Form.Item>
               {mode === 'agent' && <>
-              <Form.Item name="person_id" label="本次被授权人" rules={[{ required: true }]}><Select placeholder="从已审核人员中选择" options={candidates.map(x => ({ value: x.id, label: `${x.name} · ${x.title || '职务未录入'}` }))}
-                onChange={value => { const person = candidates.find(x => x.id === value); form.setFieldValue('title', person?.title || ''); form.setFieldValue('identity_attachments', snapshot.attachments.filter(x => person?.attachments?.includes(x.id) && x.filename.includes('身份证')).map(x => x.id)) }} /></Form.Item>
-              <Form.Item name="identity_attachments" label="本次授权书附用的身份证明" extra="请核对材料内容并选择身份证正反面或要求的身份证明，系统自动装入商务文件。"><Select mode="multiple" options={snapshot.attachments.filter(x => candidates.find(p => p.id === personId)?.attachments?.includes(x.id)).map(x => ({ value: x.id, label: x.filename }))} /></Form.Item>
+              <Form.Item name="person_id" label="授权委托人（被授权人）" rules={[{ required: true, message: '请从企业人员库选择授权委托人' }]}
+                extra={selectedAgent && tiers.has(selectedAgent.id) ? `该人员已任本包${tiers.get(selectedAgent.id)}，可同时担任授权委托人。` : '如需兼任项目负责人或其他主要人员，请在“本次项目团队”中选择同一人。'}>
+                <Select showSearch optionFilterProp="label" placeholder="从企业人员库中选择" options={agentOptions}
+                  notFoundContent={candidates.length ? '未找到匹配人员' : '请先在人员库新增并审核人员'}
+                  onChange={value => {
+                    const person = candidates.find(x => x.id === value)
+                    form.setFieldValue('title', person?.position || '')
+                    form.setFieldValue('identity_attachments', snapshot.attachments.filter(x => person?.attachments?.includes(x.id) && x.filename.includes('身份证')).map(x => x.id))
+                  }} />
+              </Form.Item>
+              {personId && !selectedAgent && <Alert type="warning" message="此人员已不在已审核名单，请重新选择授权委托人。" />}
+              <Form.Item name="identity_attachments" label="本次授权书附用的身份证明" extra="请核对材料内容并选择身份证正反面或要求的身份证明，系统自动装入商务文件。"><Select mode="multiple" options={snapshot.attachments.filter(x => selectedAgent?.attachments?.includes(x.id)).map(x => ({ value: x.id, label: x.filename }))} /></Form.Item>
               <Form.Item name="title" label="被授权人职务" rules={[{ required: true, whitespace: true }]}><Input /></Form.Item>
-              {personId && <Card size="small" title="被授权人已有证明材料">{attachmentsFor(candidates.find(x => x.id === personId)?.attachments)}<br /><Link to={personLink(candidates.find(x => x.id === personId))}>补充或核对该人员的身份证及职务材料</Link></Card>}
-              <Link to={personLink()}>新增企业人员</Link></>}
+              {selectedAgent && <Card size="small" title="被授权人已有证明材料">{attachmentsFor(selectedAgent.attachments)}<br /><Link to={personLink(selectedAgent)}>补充或核对该人员的身份证及职务材料</Link></Card>}
+              <Space wrap><Link to={kbLink('personnel')}>查看企业人员库</Link><Link to={personLink()}>新增企业人员</Link></Space></>}
             </>}
             {editor.kind === 'team' && <div className="preparation-team">
-              <Alert type="info" showIcon message="选择人员和岗位只确认本次安排，不自动证明符合资格。工作经历、专业、社保等仍应对照原件核验。" />
-              {snapshot.roles.length ? <Table size="small" rowKey="role" pagination={false} dataSource={snapshot.roles} columns={[
-                { title: '原文岗位', dataIndex: 'role' }, { title: '人数', dataIndex: 'count', width: 65 },
-                { title: '岗位要求及出处', render: (_, row) => <>{row.requirement}<br /><Typography.Text type="secondary">{row.source}</Typography.Text></> },
-              ]} /> : <Alert type="warning" message="未识别到各岗位所需人数，请展开原文核对后填写。" />}
-              <Collapse items={[{ key: 'req', label: '查看人员要求原文', children: snapshot.team_requirements.map(x => <Typography.Paragraph key={x.id}>{x.text}</Typography.Paragraph>) }]} />
-              <Typography.Paragraph>当前选择 {members.length} 人{requiredCount ? `；原岗位表要求 ${requiredCount} 人` : ''}。请逐岗核对，下方证明材料摘要不能代替资格核实。</Typography.Paragraph>
-              <Form.List name="members">{(fields, { add, remove }) => <>
-                {fields.map(({ key, name }) => <div key={key} className="preparation-member">
-                  <Form.Item name={[name, 'person_id']} label="人员" rules={[{ required: true }]}><Select style={{ width: '100%' }}
-                    onChange={() => form.setFieldValue(['members', name, 'available'], undefined)}
-                    options={candidates.map(x => ({ value: x.id, label: x.name }))} /></Form.Item>
-                  <Form.Item name={[name, 'role']} label="本次岗位" rules={[{ required: true, whitespace: true }]}>{snapshot.roles.length ? <Select style={{ width: '100%' }} options={snapshot.roles.map(x => ({ value: x.role }))} /> : <Input style={{ width: '100%' }} placeholder="按招标原文填写岗位" />}</Form.Item>
-                  <Form.Item name={[name, 'available']} label="能否参加本包项目" rules={[{ required: true }]}><Select style={{ width: '100%' }} options={[{ value: true, label: '确认可以参加' }, { value: false, label: '暂时不能参加' }]} /></Form.Item>
-                  <Button type="text" danger className="preparation-member-remove" onClick={() => { remove(name); form.setFieldValue('arrival_commitment', false) }}>移除</Button>
-                </div>)}
-                <div className="preparation-team-actions"><Button type="dashed" onClick={() => { add({}); form.setFieldValue('arrival_commitment', false) }}>＋ 添加团队成员</Button><Link to={personLink()}>人员不在列表？去企业资料中新增</Link></div>
-              </>}</Form.List>
-              <Form.Item name="arrival_commitment" valuePropName="checked" style={{ marginTop: 16 }}><Checkbox disabled={disabled || saving || stale || !members.length || members.some(x => x.available !== true)}>确认所选可投入人员的本包到岗安排，允许系统据此起草到岗承诺（仍需按采购要求签章）</Checkbox></Form.Item>
+              <BidTeamFields snapshot={snapshot} members={members} personnel={personnel} onUpdateMembers={updateMembers}
+                libraryLink={kbLink('personnel')} personLink={personLink} disabled={disabled || saving || stale} />
               {members.map((m, i) => {
                 const person = candidates.find(x => x.id === m.person_id)
-                return person ? <Card size="small" key={`${person.id}-${i}`} title={`${person.name} · ${m.role || '岗位未选'}`} extra={<Link to={personLink(person)}>补充该人员证明</Link>}>
+                return person ? <Card size="small" key={`${person.id}-${i}`} title={`${person.name} · ${m.role || '岗位未选'}`} extra={<Tag>{m.tier}</Tag>}>
                   <Typography.Paragraph>{person.education || '学历未录入'} · {person.major || '专业未录入'} · {person.title || '职务/职称未录入'}</Typography.Paragraph>
                   <Typography.Paragraph>毕业日期：{String(person.graduation_date || '未录入')}；相关工作年限：{person.relevant_experience_years == null ? '未录入' : `${person.relevant_experience_years}年`}；经历依据：{String(person.experience_source || '未录入')}</Typography.Paragraph>
                   <Typography.Paragraph>证明类型：{person.credentials.join('、') || '未录入'}；社保单位：{person.social_insurance_unit || '未录入'}；月份：{person.social_insurance_months?.join('、') || '未录入'}</Typography.Paragraph>

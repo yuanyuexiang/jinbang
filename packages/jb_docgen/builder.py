@@ -14,7 +14,7 @@ from typing import Optional
 import docx
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
-from docx.shared import Cm, Pt
+from docx.shared import Pt
 from jb_kb.models import CompanyProfile, Product
 from jb_kb.selection import certificate_validity
 from jb_parser.trm import TRM, PackageTRM
@@ -164,13 +164,6 @@ def _table(d, header: list[str], rows: list[list[str]]):
     for cell in t.rows[0].cells:
         for para in cell.paragraphs:
             para.paragraph_format.keep_with_next = True
-    if header == ["序号", "姓名", "职务/职称", "专业", "证件材料"]:
-        t.autofit = False
-        for col, width in zip(t.columns, [0.8, 2.0, 2.5, 2.2, 7.5]):
-            col.width = Cm(width)
-        for row in t.rows:
-            for cell, width in zip(row.cells, [0.8, 2.0, 2.5, 2.2, 7.5]):
-                cell.width = Cm(width)
     return t
 
 
@@ -504,13 +497,22 @@ def build_technical(ctx: GenContext, out_path: str) -> tuple[str, list[TechParam
         _p(d, "招标范围：" + p.scope)
         _p(d, todo("总体技术/服务方案（由写作 Agent 依据评分项起草）"))
 
-    # 5. 人员
-    _h(d, "主要技术人员、项目经理及其相关证书", 1)
-    if k.personnel:
-        _table(d, ["序号", "姓名", "职务/职称", "专业", "证件材料"],
-               [[str(i + 1), x.name, x.title or todo(f"{x.name}职称"), x.major, "、".join(x.credentials)] for i, x in enumerate(k.personnel)])
-        for x in k.personnel:
-            _h(d, x.name, 3)
+    # 5. 与原格式汇总表使用相同的人员顺序、岗位和字段映射。
+    from .personnel_table import DEFAULT_HEADERS, SUMMARY_TITLE, default_rows
+    from .team import LEAD, roster
+    _h(d, "项目团队情况", 1)
+    _h(d, SUMMARY_TITLE, 2)
+    people = roster(k)
+    if people:
+        _table(d, DEFAULT_HEADERS, default_rows(ctx))
+        _h(d, "表2 主要人员简历及证明材料", 2)
+        previous_tier = None
+        for x, member in people:
+            tier = member.get('tier')
+            if tier and tier != previous_tier:
+                _h(d, '项目经理简历及证明文件' if tier == LEAD else '其他主要人员及证明文件', 3)
+            previous_tier = tier
+            _h(d, x.name, 4)
             if x.attachments:
                 insert_scans(ctx, d, d.paragraphs[-1]._p, x.attachments, x.name)
             else:

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import docx
 import pytest
+from bid_fixtures import appoint_people
 from jb_docgen import dashboard, workflow
 from jb_kb import repo
 from jb_kb.models import Certificate, CompanyProfile
@@ -54,6 +55,7 @@ def _generate(s, project, index, company, review=True):
                 name=company, certificates=[Certificate(name="示例证照", number="证件号码保密")]
             ),
         )
+    appoint_people(s, project, company, index)
     task = Task(
         project_id=project.id,
         kind="generate",
@@ -75,7 +77,7 @@ def _generate(s, project, index, company, review=True):
         "profile": company,
         "created_at": task.created_at.isoformat(),
         "files": {file.name: workflow.file_hash(file)},
-        "input_hash": workflow.inputs(s, project, company)[2],
+        "input_hash": workflow.inputs(s, project, company, index)[2],
     }
     if review:
         artifact["review"] = {
@@ -165,7 +167,8 @@ def test_newest_company_repeat_package_and_invalidations(client):
     assert client.patch(f"/api/projects/{p.id}", json={"deadline": "2030-01-01 12:00"}).is_success
     stale = _request(client, p.id)[0]["packages"][1]
     _same_as_workflow(client, p.id, stale)
-    assert stale["next_action"] == "regenerate"
+    assert stale["next_action"] == "prepare"
+    assert 'confirmation_stale' in {i['code'] for i in stale['issues']}
 
 
 def test_no_cross_project_or_corrupt_artifact(client):

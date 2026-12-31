@@ -87,7 +87,7 @@ def test_document_position_is_bound_to_current_version_and_file_integrity(case, 
         p = s.get(Project, pid)
         artifact = {'id': 'generation-one', 'pkg_index': 0, 'profile': '关联测试企业',
                     'created_at': '2026-01-01T00:00:00',
-                    'files': {path.name: workflow.file_hash(path)}, 'input_hash': workflow.inputs(s, p, '关联测试企业')[2]}
+                    'files': {path.name: workflow.file_hash(path)}, 'input_hash': workflow.inputs(s, p, '关联测试企业', 0)[2]}
         s.add(Task(id=artifact['id'], project_id=pid, kind='generate', status='done', result={}))
         workflow.save_artifact(p, artifact)
     params = {'profile': '关联测试企业', 'pkg_index': 0, 'filename': path.name}

@@ -188,15 +188,18 @@ def summarize(s: Session, project_ids: list[str], upload_dir: str) -> list[Proje
     rules = workflow.rules_hash(s) if names else ""
     for pid, (trm, out, artifacts) in pending.items():
         p, row = projects[pid], results[pid]
-        loaded = {}
+        profiles = {}
         try:
             for i, a in enumerate(artifacts):
                 pkg = trm.packages[i]
                 name = a["profile"] if a else ""
-                if a and name not in loaded:
-                    cp = CompanyProfile.model_validate(data[name]) if name in data else None
-                    digest = workflow.input_digest(p, trm, cp, attachments[name]) if cp else ""
-                    loaded[name] = workflow.VersionInputs(cp, digest, rules, _file_hash)
+                loaded = None
+                if a:
+                    if name not in profiles:
+                        profiles[name] = CompanyProfile.model_validate(data[name]) if name in data else None
+                    cp = profiles[name]
+                    digest = workflow.input_digest(p, trm, cp, attachments[name], i) if cp else ""
+                    loaded = workflow.VersionInputs(cp, digest, rules, _file_hash)
                 state = workflow.package_state(
                     s,
                     p,
@@ -206,7 +209,7 @@ def summarize(s: Session, project_ids: list[str], upload_dir: str) -> list[Proje
                     trm,
                     active.get(pid),
                     a,
-                    loaded=loaded.get(name),
+                    loaded=loaded,
                 )
                 label = " ".join(filter(None, (pkg.sub_no, pkg.pkg_no))) or f"第 {i + 1} 包"
                 row.packages.append(_summary(state, label))

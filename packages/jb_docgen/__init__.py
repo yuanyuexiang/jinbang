@@ -104,7 +104,7 @@ def generate(trm: TRM, pkg: PackageTRM, profile: CompanyProfile, out_dir: str,
     if mode["technical"] == "plain":
         tech, results = build_technical(ctx, tech)
     from .preparation_document import append_authorization_document, append_team_document
-    append_team_document(tech, profile)
+    append_team_document(tech, profile, has_summary=True)
     append_authorization_document(com, ctx)
     res = GenResult(commercial_path=com, technical_path=tech, todos=ctx.todos, tech_params=results,
                     mode=mode, notes=ctx.notes, technical_conflict=ctx.technical_conflict)

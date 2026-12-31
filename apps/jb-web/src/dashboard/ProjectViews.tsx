@@ -88,7 +88,7 @@ export function ProjectList({ rows, page, pageSize, onPage }: {
   }
   return <>
     <table ref={table} className="jb-table">
-      <thead><tr><th>投标项目 / 采购包</th><th>投标截止</th><th>当前状态</th><th>负责人</th><th>下一步</th></tr></thead>
+      <thead><tr><th>投标项目 / 采购包</th><th>投标截止</th><th>当前状态</th><th>内部经办人</th><th>下一步</th></tr></thead>
       <tbody>{items.map(row =>
         <tr key={row.project.id}>
           <td><Name row={row} /></td><td><Deadline row={row} /></td><td><Status row={row} /></td>

@@ -31,6 +31,7 @@ class WorkflowState(BaseModel):
 
     pkg_index: int
     result_key: str
+    package_identity: str
     requested_profile: Optional[str]
     profile: Optional[str]  # 生成版本所属企业，兼容未提供 profile 的旧查询
     active_task_id: Optional[str]

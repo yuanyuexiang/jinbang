@@ -7,6 +7,8 @@ from .placeholders import MARK_PAT, todo
 
 
 def is_team_gap(value):
+    if value.startswith('人员汇总表'):
+        return True
     if any(word in value for word in ('人员关系', '授权', 'AI角色', '引用', '数值')):
         return False
     return any(word in value for word in ('拟任', '拟投入', '拟派', '拟入场', '本包团队',

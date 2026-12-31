@@ -122,7 +122,7 @@ function GlobalSearch({ onClose }: { onClose: () => void }) {
   return <Modal open title="全局搜索" onCancel={onClose} footer={null} width={650} className="jb-search-dialog">
     <div onKeyDown={navigateResults}>
       <Input ref={input} autoFocus size="large" prefix={<SearchOutlined />} allowClear value={query}
-        aria-label="搜索项目、企业或待办" placeholder="项目名、批次、包号、负责人、待办或企业"
+        aria-label="搜索项目、企业或待办" placeholder="项目名、批次、包号、经办人、待办或企业"
         onChange={e => setQuery(e.target.value)} />
       <div className="jb-search-info">
         <span role="status">{busy ? <><Spin size="small" /> 正在搜索</> : `${hits.length} 个项目 · ${companies.length} 家企业`}</span>

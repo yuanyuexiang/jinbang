@@ -88,6 +88,8 @@ export interface DocumentTask {
   profile: string | null
   pkg_index: number | null
   package_label: string | null
+  package_identity?: string | null
+  with_draft?: boolean | null
   kind: 'generate'
   generation_mode: string | null
   version: number | null
@@ -152,7 +154,21 @@ export interface FeasibilityReport {
 export interface KbItem { id: string; status?: string; attachments?: string[]; source?: string; [k: string]: unknown }
 export type MaterialSelection = Partial<Record<'certificates' | 'personnel' | 'performances' | 'financials' | 'products' | 'test_reports', string[] | null>>
 export interface Certificate extends KbItem { validity_kind?: 'dated' | 'permanent' | 'point_in_time'; includes_tax_registration?: boolean; name: string; cert_type: string; number: string; issuer: string; level: string; valid_from: string; valid_until: string }
-export interface Person extends KbItem { name: string; title: string; major: string; education: string; social_insurance_unit: string; social_insurance_months?: string[]; available: boolean | null; credentials: string[] }
+export interface Person extends KbItem {
+  name: string; employer: string; department: string; position: string; title: string
+  title_number: string; title_level: string; title_major: string; title_issuer: string; title_date: string
+  gender: string; birth_date: string; age: number | null; age_as_of: string; id_no: string
+  phone: string; email: string; address: string
+  major: string; education: string; degree: string; school: string; graduation_date: string; graduation_major: string
+  qualification_type: string; qualification_name: string; qualification_level: string; qualification_number: string; qualification_major: string
+  qualification_issuer: string; qualification_issue_date: string; qualification_valid_until: string
+  registration_number: string; registration_unit: string; registration_major: string; safety_certificate_number: string
+  first_employment: string; working_years: number | null; working_years_as_of: string
+  relevant_experience_years: number | null; experience_source: string; work_experience: string; achievements: string
+  project_experiences: { project: string; scale: string; period: string; role: string; awards: string; source: string }[]
+  social_insurance_unit: string; pension_insurance: string; social_insurance_months?: string[]; available: boolean | null; credentials: string[]
+  remark: string; summary_fields: Record<string, string>
+}
 export interface Performance extends KbItem {
   project: string; buyer: string; buyer_type: string; buyer_is_end_user: boolean | null; in_sgcc: boolean | null
   amount_wan: number | null; signed_date: string; commissioned_date: string; material_category: string; product_model?: string; voltage_level: string; evidence: string[]
@@ -190,12 +206,18 @@ export interface ExpiryItem { kind: string; id: string; name: string; number: st
 export interface ExpiryReport { items: ExpiryItem[]; summary: Record<string, number> }
 
 export interface PreparationTask { required?: boolean; complete?: boolean; id: string; title: string; occurrences: number; items: { message: string; file: string }[]; status?: string; current_notes?: string[] }
-export interface BidMember { person_id: string; role: string; available: boolean }
-export interface BidFactState { stale: boolean; confirmation: { data: { person_id?: string; title?: string; members?: BidMember[]; arrival_commitment?: boolean }; confirmed_by: string; confirmed_at: string } | null }
+export type TeamTier = '项目负责人' | '其他主要人员'
+export interface BidMember { person_id: string; tier?: TeamTier; role: string; duties?: string; period?: string; available: boolean }
+export interface BidFactState { stale: boolean; confirmation: { data: { mode?: 'agent' | 'legal'; person_id?: string; title?: string; members?: BidMember[]; arrival_commitment?: boolean }; confirmed_by: string; confirmed_at: string } | null }
 export interface PreparationReadiness {
+  staffing_required?: boolean
   blockers: string[]; confirmations: { task: string; title: string; message: string }[]; warnings: string[]; ready: boolean
 }
 export interface PreparationState {
+  team_summary?: {
+    original: boolean; headers: string[]; custom: string[]; missing: Record<string, string[]>
+    assignments: { duties?: string; period?: string }
+  }
   quote_items?: { key: string; seq: number; line: number; desc: string; qty: string; unit: string }[]
   business_items: { key: string; element: string; group: string; content: string; source: string }[]
   selected_certificates: string[] | null
@@ -224,6 +246,7 @@ export interface PlanState { count: number; confirmed: { actor: string; at: stri
 export interface WorkflowState {
   pkg_index?: number
   result_key?: string
+  package_identity?: string
   requested_profile?: string | null
   next_action?: WorkflowAction
   issues?: { code: string; message: string }[]
@@ -378,8 +401,9 @@ export const api = {
   purchaseReview: (id: string) => req<{value: TRM; revision: string; draft: boolean; issues: PurchaseIssue[][]}>(`/api/projects/${id}/purchase-review`),
   reparsePreview: (id: string) => req<{revision: string; changes: {label: string; before: string; after: string}[]}>(`/api/projects/${id}/purchase-review?preview=true`),
   reparse: (id: string, revision = '') => req<{ task_id: string; mode: string }>(`/api/projects/${id}/reparse?revision=${revision}`, { method: 'POST' }),
-  generate: (id: string, profile: string, pkgIndex: number, withDraft: boolean, allowIncomplete = false) =>
-    req<{ task_id: string; mode: string }>(`/api/projects/${id}/generate?profile=${encodeURIComponent(profile)}&pkg_index=${pkgIndex}&with_draft=${withDraft}&allow_incomplete=${allowIncomplete}`, { method: 'POST' }),
+  generate: (id: string, profile: string, pkgIndex: number, withDraft: boolean, allowIncomplete = false, retryOf?: string) =>
+    req<{ task_id: string; mode: string }>(`/api/projects/${id}/generate?profile=${encodeURIComponent(profile)}&pkg_index=${pkgIndex}&with_draft=${withDraft}&allow_incomplete=${allowIncomplete}`
+      + (retryOf ? `&retry_of=${encodeURIComponent(retryOf)}` : ''), { method: 'POST' }),
   review: (id: string, profile: string, pkgIndex: number) =>
     req<ReviewResult>(`/api/projects/${id}/review?profile=${encodeURIComponent(profile)}&pkg_index=${pkgIndex}`, { method: 'POST' }),
   workflow: (id: string, profile: string, pkgIndex: number) =>

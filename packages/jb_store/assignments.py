@@ -1,4 +1,4 @@
-"""项目负责人由时间线中的最后一次分工决定，不改变标书输入与项目阶段。"""
+"""内部经办人由时间线中的最后一次分工决定，不改变标书人员任命与项目阶段。"""
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -29,7 +29,7 @@ class AssignmentError(ValueError):
 
 
 def by_project(s: Session, project_ids: Iterable[str]) -> dict[str, dict[str, str]]:
-    """批量读取当前负责人。先取最后一条事件再关联用户，避免取消后回退到上个负责人。"""
+    """批量读取内部经办人。先取最后一条事件再关联用户，避免取消后回退到上个经办人。"""
     ids = set(project_ids)
     if not ids:
         return {}
@@ -65,7 +65,7 @@ def change(
     previous = by_project(s, [project_id]).get(project_id)
     current_id = previous["id"] if previous else None
     if current_id != body.expected_id:
-        raise AssignmentError("项目负责人已变化，请刷新后重新操作", 409)
+        raise AssignmentError("内部经办人已变化，请刷新后重新操作", 409)
     if actor.role != "admin":
         claiming = not previous and body.user_id == actor.id
         releasing = current_id == actor.id and body.user_id is None
@@ -76,16 +76,16 @@ def change(
     if body.user_id is not None:
         target = s.get(User, body.user_id)
         if target is None or not target.active:
-            raise AssignmentError("负责人账号不存在或已停用", 400)
+            raise AssignmentError("内部经办人账号不存在或已停用", 400)
         assignee = {"id": target.id, "name": target.display_name.strip() or target.username}
     if current_id == body.user_id:
         return previous
     if not assignee:
-        message = f"取消项目负责人「{previous['name']}」"
+        message = f"取消内部经办人「{previous['name']}」"
     elif previous:
-        message = f"项目负责人由「{previous['name']}」改为「{assignee['name']}」"
+        message = f"内部经办人由「{previous['name']}」改为「{assignee['name']}」"
     else:
-        message = f"项目负责人设为「{assignee['name']}」"
+        message = f"内部经办人设为「{assignee['name']}」"
     projects.log_event(
         s, project_id, KIND, message,
         data={"previous_id": current_id, "user_id": body.user_id},

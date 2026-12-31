@@ -22,15 +22,18 @@ interface Props {
   onPrepare: () => void
   onReview: () => void
   onRetry?: () => void
+  retryWarning?: string
   onDismiss?: () => void
 }
 
-export default function GenerationProgress({ task, step, sameSelection, onPrepare, onReview, onRetry, onDismiss }: Props) {
+export default function GenerationProgress({ task, step, sameSelection, onPrepare, onReview, onRetry, retryWarning, onDismiss }: Props) {
   const selection = [task.profile, task.package_label, task.version && '第 ' + task.version + ' 版'].filter(Boolean).join(' · ')
   if (task.status === 'failed') return <Alert type="error" showIcon closable={!!onDismiss} onClose={onDismiss}
     message="投标文件生成失败" description={<Space direction="vertical" style={{ overflowWrap: 'anywhere' }}>
       <div>{selection} · {fmtUtc(task.updated_at)}</div>
       <div>{taskMessageLabel(task.message) || '请核对采购文件和企业资料后重试'}</div>
+      {retryWarning && <div>{retryWarning}</div>}
+      {onRetry && <div>沿用原设置：{task.with_draft ? '开启' : '关闭'} AI 起草技术方案</div>}
       <Space wrap>
         {step !== 'prepare' && <Button onClick={onPrepare}>返回准备资料</Button>}
         {onRetry && <Button type="primary" onClick={onRetry}>重新生成</Button>}

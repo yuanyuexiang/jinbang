@@ -3,6 +3,7 @@ from pathlib import Path
 
 import docx
 import pytest
+from bid_fixtures import appoint_people
 from jb_docgen import GenResult
 from jb_docgen.placeholders import scan_docx
 from jb_parser.trm import TRM, PackageTRM, SpecDoc, SubmissionItem
@@ -46,6 +47,8 @@ def bid(client, tmp_path, monkeypatch):
         folder = Path(main.UPLOAD_DIR) / pid
         folder.mkdir(parents=True)
         p.zip_path = str(folder / "合成.zip")
+        for index in range(2):
+            appoint_people(s, p, '测试企业', index)
     return {"client": client, "id": pid, "url": f"/api/projects/{pid}", "folder": folder,
             "body": body, "trm": trm}
 
@@ -161,6 +164,9 @@ def test_changed_inputs_require_regeneration_and_revoke_download(bid, change):
     assert review(bid).status_code == 409
     assert c.get(url + "/files/" + formal).status_code == 409
     assert state(bid)["exports"] == []
+    if change in ('trm', 'profile'):
+        with session() as s:
+            appoint_people(s, s.get(Project, bid['id']), '测试企业')
     new_name = generate(bid)
     assert new_name != name
     assert export(bid, new_name)["ok"] is False
@@ -246,6 +252,8 @@ def test_open_date_used_by_review(bid):
     c.put("/api/profiles/测试企业", json={"name": "测试企业", "certificates": [
         {"name": "过期证书", "valid_until": "2025-01-01"}]})
     c.patch(bid["url"], json={"open_time": "2030-01-01 09:00"})
+    with session() as s:
+        appoint_people(s, s.get(Project, bid['id']), '测试企业')
     name = generate(bid)
     rep = review(bid).json()
     assert any(f["rule_id"] == "SG-13" for f in rep["findings"])
@@ -318,10 +326,12 @@ def test_package_selection_is_scoped_and_revokes_previous_exports(bid):
     review(bid)
     formal = export(bid, name)['docx']
     params = {'profile': '测试企业', 'pkg_index': 0}
+    other = c.get(url + '/materials', params={**params, 'pkg_index': 1}).json()['selection']['personnel']
     assert c.put(url + '/materials', params=params, json={'personnel': [b['id']]}).status_code == 400
     assert c.put(url + '/materials', params=params, json={'personnel': [a['id']]}).status_code == 200
     assert c.get(url + '/materials', params=params).json()['selection']['personnel'] == [a['id']]
-    assert c.get(url + '/materials', params={**params, 'pkg_index': 1}).json()['selection']['personnel'] is None
+    assert len(other) == 2 and a['id'] not in other
+    assert c.get(url + '/materials', params={**params, 'pkg_index': 1}).json()['selection']['personnel'] == other
     assert c.get(url + '/files/' + formal).status_code == 409
 
 
@@ -481,6 +491,8 @@ def test_generation_tasks_latest_for_each_package_and_legacy_artifacts(bid):
     assert "不展示正文" not in response.text and ".docx" not in response.text
     assert {t["pkg_index"] for t in response.json()["tasks"] if t["is_latest"]} == {0, 1}
     client.put("/api/profiles/另一企业", json={"name": "另一企业"})
+    with session() as s:
+        appoint_people(s, s.get(Project, bid['id']), '另一企业', 1)
     params = {"profile": "另一企业", "pkg_index": 1}
     result = client.post(bid["url"] + "/generate", params=params)
     assert result.status_code == 202
@@ -532,12 +544,141 @@ def test_generation_task_visibility_and_history_limit(bid):
     assert client.get("/api/tasks").status_code == 401
 
 
+@pytest.mark.parametrize('failures', [1, 3])
+def test_generation_claim_recovers_or_releases_project(bid, monkeypatch, failures):
+    from jb_api import tasks
+    from sqlalchemy.exc import OperationalError
+
+    client, url = bid['client'], bid['url']
+    monkeypatch.setattr(tasks, 'submit_generate', lambda *args: 'inprocess')
+    params = {'profile': '测试企业', 'with_draft': False}
+    tid = client.post(url + '/generate', params=params).json()['task_id']
+    attempts = 0
+
+    def flaky_session():
+        nonlocal attempts
+        attempts += 1
+        if attempts <= failures:
+            raise OperationalError('claim', None, RuntimeError('temporarily offline'))
+        return session()
+
+    monkeypatch.setattr(tasks, 'session', flaky_session)
+    args = (tid, bid['id'], params['profile'], 0, False)
+    tasks.run_generate(*args)
+    assert client.get('/api/tasks/' + tid).json()['status'] == ('done' if failures == 1 else 'failed')
+    assert state(bid)['active_task_id'] is None
+    monkeypatch.setattr(tasks, '_run_generate', lambda *a: pytest.fail('已完结任务不能再次执行'))
+    tasks.run_generate(*args)
+    assert client.post(url + '/generate', params=params).status_code == 202
+
+
+def test_abandoned_queue_expires_without_reclaiming_running_jobs(bid, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from jb_api import tasks
+
+    with session() as s:
+        old = datetime.utcnow() - timedelta(days=1)
+        stale = Task(project_id=bid['id'], kind='generate', actor='admin', created_at=old)
+        running = Task(project_id=bid['id'], kind='generate', status='running', created_at=old)
+        s.add_all([stale, running])
+        s.flush()
+    statuses = {t['id']: t['status'] for t in bid['client'].get('/api/tasks').json()['tasks']}
+    assert statuses == {stale.id: 'failed', running.id: 'running'}
+    monkeypatch.setattr(tasks, '_run_generate', lambda *a: pytest.fail('重复或迟到的消息不得生成'))
+    for tid in statuses:
+        tasks.run_generate(tid, bid['id'], '测试企业', 0, False)
+    assert state(bid)['active_task_id'] == running.id
+
+
+def test_claim_error_must_not_fail_another_workers_task(bid, monkeypatch):
+    from jb_api import tasks
+
+    with session() as s:
+        task = Task(project_id=bid['id'], kind='generate', actor='admin')
+        s.add(task)
+        s.flush()
+
+    def competing_claim():
+        monkeypatch.setattr(tasks, 'session', session)
+        with session() as s:
+            s.get(Task, task.id).status = 'running'
+        raise RuntimeError('初始化失败')
+
+    monkeypatch.setattr(tasks, 'session', competing_claim)
+    monkeypatch.setattr(tasks, '_run_generate', lambda *a: pytest.fail('重复执行'))
+    tasks.run_generate(task.id, bid['id'], '测试企业', 0, False)
+    assert bid['client'].get('/api/tasks/' + task.id).json()['status'] == 'running'
+
+
+@pytest.mark.parametrize('change', ['package', 'draft'])
+def test_worker_checks_selection_before_starting_generation(bid, monkeypatch, change):
+    from jb_api import tasks
+
+    monkeypatch.setattr(tasks, 'submit_generate', lambda *args: 'inprocess')
+    monkeypatch.setattr('jb_agents.preparation.collect_evidence', lambda *a: pytest.fail('不得执行 AI 检索'))
+    params = {'profile': '测试企业', 'with_draft': False}
+    tid = bid['client'].post(bid['url'] + '/generate', params=params).json()['task_id']
+    if change == 'package':
+        with session() as s:
+            p = s.get(Project, bid['id'])
+            p.trm_confirmed = {**p.trm, 'packages': p.trm['packages'][::-1]}
+    tasks.run_generate(tid, bid['id'], params['profile'], 0, change == 'draft')
+    task = bid['client'].get('/api/tasks/' + tid).json()
+    assert task['status'] == 'failed' and '采购包或起草设置' in task['message']
+    assert state(bid)['active_task_id'] is None
+
+
+def test_retry_is_bound_to_original_package_and_draft_settings(bid, monkeypatch):
+    from jb_api import tasks
+
+    client, url = bid['client'], bid['url']
+    dispatched = []
+    monkeypatch.setattr(tasks, 'submit_generate', lambda bg, *args: dispatched.append(args) or 'inprocess')
+    params = {'profile': '测试企业', 'pkg_index': 0}
+    first = client.post(url + '/generate', params={**params, 'with_draft': False, 'product_model': 'X-1'})
+    tid = first.json()['task_id']
+    with session() as s:
+        s.get(Task, tid).status = 'failed'
+    failed, = client.get('/api/tasks').json()['tasks']
+    assert failed['with_draft'] is False
+    assert failed['package_identity'] == state(bid)['package_identity']
+    retry = {**params, 'retry_of': tid}
+    for change in [{'pkg_index': 1}, {'with_draft': True}, {'retry_of': 'missing'}]:
+        assert client.post(url + '/generate', params={**retry, **change}).status_code == 409
+    with session() as s:
+        original = s.get(Task, tid).result
+    for missing in ['package_identity', 'with_draft']:
+        with session() as s:
+            s.get(Task, tid).result = {k: v for k, v in original.items() if k != missing}
+        assert client.post(url + '/generate', params=retry).status_code == 409
+    with session() as s:
+        s.get(Task, tid).result = original
+    # 重新解析并核对后，原下标 0 上的 A 包1 已变为 B 包1。
+    with session() as s:
+        p = s.get(Project, bid['id'])
+        p.trm_confirmed = {**p.trm, 'packages': p.trm['packages'][::-1]}
+    assert failed['package_identity'] != state(bid)['package_identity']
+    assert client.post(url + '/generate', params=retry).status_code == 409
+    assert len(dispatched) == 1
+    with session() as s:
+        p = s.get(Project, bid['id'])
+        p.trm_confirmed = p.trm
+    result = client.post(url + '/generate', params=retry)
+    assert result.status_code == 202 and dispatched[-1][1:] == (bid['id'], '测试企业', 0, False, 'X-1')
+    assert client.get('/api/tasks').json()['tasks'][0]['version'] == 2
+    with session() as s:
+        s.get(Task, result.json()['task_id']).status = 'failed'
+    assert client.post(url + '/generate', params=retry).status_code == 409
+
+
 def test_preparation_gate_and_explicit_draft_do_not_bypass_export(bid):
     from jb_parser.trm import FormatBlock
     with session() as s:
         p = s.get(Project, bid['id'])
         trm = TRM.model_validate(p.trm_confirmed)
-        trm.format_blocks = [FormatBlock(title='授权委托书', paragraphs=['本次委托代理人签署文件'])]
+        trm.format_blocks = [FormatBlock(title='授权委托书', paragraphs=['本次委托代理人签署文件']),
+                             FormatBlock(title='商务偏差表')]
         p.trm_confirmed = trm.model_dump()
     c, url = bid['client'], bid['url']
     state = c.get(url + '/preparation', params={'profile': '测试企业'}).json()
@@ -545,16 +686,21 @@ def test_preparation_gate_and_explicit_draft_do_not_bypass_export(bid):
     assert state['readiness']['confirmations'][0]['task'] == 'authorization'
     blocked = c.post(url + '/generate', params={'profile': '测试企业'})
     assert blocked.status_code == 409 and '投标准备' in blocked.json()['detail']
+    # 更换采购要求后，旧任命不能用于草稿。恢复任命后才可预览声明尚未完成的草稿。
+    preview = c.post(url + '/generate', params={'profile': '测试企业', 'allow_incomplete': True})
+    assert preview.status_code == 409 and '被授权人' in preview.json()['detail']
+    with session() as s:
+        appoint_people(s, s.get(Project, bid['id']), '测试企业')
     allowed = c.post(url + '/generate', params={'profile': '测试企业', 'allow_incomplete': True})
     assert allowed.status_code == 202
     result = c.get('/api/tasks/' + allowed.json()['task_id']).json()['result']
     assert result['generation_mode'] == 'incomplete_draft'
-    assert result['preparation_snapshot']['confirmations'][0]['task'] == 'authorization'
+    assert result['preparation_snapshot']['confirmations'][0]['task'] == 'commercial'
     flow = c.get(url + '/workflow', params={'profile': '测试企业'}).json()
-    assert any('被授权人' in value for value in flow['blockers'])
+    assert any('商务偏差' in value for value in flow['blockers'])
     exported = export(bid, result['files'][0])
     assert exported['ok'] is False
-    assert any('被授权人' in value for value in exported['blocked_by'])
+    assert any('商务偏差' in value for value in exported['blocked_by'])
 
 
 def test_readable_generation_versions_and_formal_provenance(bid):
@@ -650,8 +796,11 @@ def test_workflow_transitions_and_export_agree(bid):
     assert review(bid).status_code == 200
     check("export", True, True)
     c.patch(bid["url"], json={"deadline": "2030-01-02 09:00"})
-    stale = check("regenerate", False, False, "inputs_changed")
+    stale = check("prepare", False, False, "inputs_changed")
     assert stale["stale"] and stale["review_stale"]
+    with session() as s:
+        appoint_people(s, s.get(Project, bid['id']), '测试企业')
+    check("regenerate", False, False, "inputs_changed")
     bid["body"]["text"] = "【待补充：营业执照】"
     generate(bid)
     new = check("review", True, False, "placeholders")
@@ -770,7 +919,8 @@ def test_plan_confirmation_rejects_wrong_scope_and_changed_inputs(bid):
     assert c.post(target, params=params).status_code == 409
     flow = state(bid)
     assert flow["plans"]["confirmed"] is None
-    assert flow["next_action"] == "regenerate" and not flow["can_export"]
+    assert flow["next_action"] == "prepare" and not flow["can_export"]
+    assert 'confirmation_stale' in {i['code'] for i in flow['issues']}
 
 
 def test_strip_plans_handles_split_runs_tables_and_keeps_todos(tmp_path):

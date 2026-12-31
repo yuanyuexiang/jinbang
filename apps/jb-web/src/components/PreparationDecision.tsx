@@ -46,7 +46,7 @@ export default function PreparationDecision({ flow, preparation, action, gen, di
       </div>
       <Space wrap>
         {gen && <Button disabled={disabled} onClick={onReview}>查看已有文件</Button>}
-        {!dirty && !generate && !checkTrm && !chooseMaterials && <Button disabled={disabled} onClick={onDraft}>先生成待完善草稿</Button>}
+        {!dirty && !generate && !checkTrm && !chooseMaterials && !readiness.staffing_required && <Button disabled={disabled} onClick={onDraft}>先生成待完善草稿</Button>}
         {(!dirty || materialsDirty) && <Button type="primary" disabled={disabled}
           onClick={chooseMaterials ? onMaterials : checkTrm ? onProcurement : generate ? onGenerate : () => onPrepare(target?.task)}>
           {label}

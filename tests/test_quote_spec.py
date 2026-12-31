@@ -4,6 +4,7 @@ from io import BytesIO
 from zipfile import ZipFile
 
 import pytest
+from bid_fixtures import appoint_people
 from docx import Document
 from jb_agents.preflight import generation_issues
 from jb_docgen import preparation, traceability
@@ -135,6 +136,8 @@ def test_legacy_review_and_company_response(client, tmp_path):
                           json={"revision": state()["revision"], "data": facts})
 
     assert [i["line"] for i in state()["quote_items"]] == [4, 5]
+    with session() as s:
+        appoint_people(s, s.get(Project, pid), '甲企业')
     assert save({"row_9": "型号A"}).status_code >= 400
     assert save({"row_4": "完全响应"}).status_code >= 400
     assert save({"row_4": "甲接头A", "row_5": "  "}).status_code == 200

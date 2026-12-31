@@ -46,27 +46,39 @@ def fingerprint(value) -> str:
                                     separators=(",", ":"), default=str).encode()).hexdigest()
 
 
+def package_identity(trm: TRM, index: int) -> str:
+    """重试绑定原批次与包内容（含分标、包号及原件来源），不用可能重号的展示名或下标。"""
+    return fingerprint([trm.batch_no, trm.batch_name, trm.packages[index].model_dump()])
+
+
 def file_hash(path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def inputs(s, p: Project, profile: str):
+def inputs(s, p: Project, profile: str, pkg_index: Optional[int] = None):
     cp = repo.load_profile(s, profile)
     if cp is None or not (p.trm_confirmed or p.trm):
         raise WorkflowError("企业档案或采购文件解析结果不存在，请补齐资料后重新生成")
     trm = TRM.model_validate(p.trm_confirmed or p.trm)
     attachments = [{"id": a.id, "sha256": a.sha256} for a in s.scalars(
         select(KbAttachment).where(KbAttachment.company == profile).order_by(KbAttachment.id))]
-    return trm, cp, input_digest(p, trm, cp, attachments)
+    return trm, cp, input_digest(p, trm, cp, attachments, pkg_index)
 
 
-def input_digest(p: Project, trm: TRM, cp: CompanyProfile, attachments: list[dict]) -> str:
-    return fingerprint({"generation_rules_version": 5, "trm": trm.model_dump(), "profile": bid_profile_data(cp),
-                          "attachments": attachments, "open_time": p.open_time,
-                          "deadline": p.deadline,
-                          "bid_facts": (p.results or {}).get("bid_facts", {}),
-                          "relationship_confirmations": (p.results or {}).get("relationship_confirmations", {}),
-                          "material_selections": (p.results or {}).get("material_selections", {})})
+def input_digest(p: Project, trm: TRM, cp: CompanyProfile, attachments: list[dict],
+                 pkg_index: Optional[int] = None) -> str:
+    # 整批资格检查仍取完整输入；任命另一包或另一企业的人员不会使本包成品失效。
+    # 首次任命时三个资料集均为空，修订号仍须绑定项目和包，避免切包后的旧表单串写。
+    scoped = {} if pkg_index is None else {'project_id': p.id, 'pkg_index': pkg_index}
+    for kind in ('bid_facts', 'relationship_confirmations', 'material_selections'):
+        values = (p.results or {}).get(kind, {})
+        if pkg_index is not None:
+            key = material_key(pkg_index, cp.name)
+            values = {key: values[key]} if key in values else {}
+        scoped[kind] = values
+    return fingerprint({"generation_rules_version": 6, "trm": trm.model_dump(),
+                        "profile": bid_profile_data(cp), "attachments": attachments,
+                        "open_time": p.open_time, "deadline": p.deadline, **scoped})
 
 
 def material_key(pkg_index: int, profile: str) -> str:
@@ -85,7 +97,14 @@ def selected_profile(p: Project, pkg_index: int, profile: CompanyProfile):
     if years and selection.financials is None:
         selection.financials = [f.id for f in profile.financials if f.status == "approved"
                                 and f.report_kind == "independent" and f.year.rstrip("年") in set(map(str, years))]
-    return select_profile(apply_facts(p, pkg_index, profile), selection)
+    prepared = apply_facts(p, pkg_index, profile)
+    team = prepared.bid_context.get('team')
+    if team:
+        selection.personnel = [m['person_id'] for m in team['members']]
+    elif (p.results or {}).get('bid_facts', {}).get(material_key(pkg_index, profile.name), {}).get('team'):
+        # 人员删除、转为待审核或确认过期：回到团队任务重选，不把过期 ID 交给通用选材页。
+        selection.personnel = []
+    return select_profile(prepared, selection)
 
 
 def qualify_selected(p: Project, trm: TRM, profile: CompanyProfile, use_llm: bool):
@@ -110,6 +129,7 @@ def qualification_bases(s, p: Project, cp: CompanyProfile) -> dict:
         bases[trm.package_key(index)] = fingerprint({'company': cp.name, 'shared': shared,
             'package': pkg.model_dump(exclude={'scoring_ref', 'spec_docs', 'materials',
                                                'quote_spec', 'use_quote_spec'}),
+            'team': selected.bid_context.get('team'),
             'records': records, 'attachments': {aid: files.get(aid) for aid in ids}, 'deadline': p.deadline})
     return bases
 
@@ -247,7 +267,7 @@ class VersionInputs:
 
 def _current_inputs(s, p, a, loaded: Optional[VersionInputs]):
     if loaded is None:
-        _, cp, digest = inputs(s, p, a["profile"])
+        _, cp, digest = inputs(s, p, a["profile"], a["pkg_index"])
         return cp, digest
     if loaded.profile is None or loaded.profile.name != a["profile"]:
         raise WorkflowError("企业档案不可用")
@@ -459,6 +479,7 @@ def package_state(s, p: Project, pkg_index: int, profile: str, out_dir: str, trm
         issues.append(WorkflowIssue(code="not_generated", message="请先生成文件，再审查和正式导出"))
     return WorkflowState(
         pkg_index=pkg_index, result_key=trm.package_key(pkg_index), requested_profile=profile or None,
+        package_identity=package_identity(trm, pkg_index),
         preflight=preflight, active_task_id=active, profile=a["profile"] if a else None,
         generation_id=a["id"] if a else None, generation=generation,
         review=a.get("review") if a else None, issues=issues, can_review=can_review, plans=plans,

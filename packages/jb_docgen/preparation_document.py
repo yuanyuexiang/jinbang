@@ -7,7 +7,7 @@ from docx.oxml.ns import qn
 from docx.shared import Twips
 
 
-def append_team_document(path, profile):
+def append_team_document(path, profile, *, has_summary=False):
     """将本包岗位与承诺确定性写入技术文件，避免模型漏写或把全局可用状态当成本包承诺。"""
     team = profile.bid_context.get('team')
     if not team:
@@ -37,6 +37,21 @@ def append_team_document(path, profile):
         return
     from .placeholders import todo
     doc = Document(path)
+    if not has_summary:
+        _add_arrangement(doc, profile, team)
+    if team['arrival_commitment'] and all(x['available'] for x in team['members']) and team['members']:
+        doc.add_heading('本次人员到岗承诺', level=3)
+        doc.add_paragraph(f'{profile.name}承诺按本次确认的岗位安排组织上述人员到岗，'
+                          '具体到岗时间、采购人审核和人员变更按采购文件及合同约定执行。')
+        doc.add_paragraph('投标人（盖章）：\n授权代表（签字）：\n日期：')
+    else:
+        doc.add_paragraph(todo('拟投入本包人员名单及到岗承诺'))
+    doc.save(path)
+
+
+def _add_arrangement(doc, profile, team):
+    """单独装配到岗文件时才附花名册。完整技术册以项目团队情况的原表为准。"""
+    from .placeholders import todo
     doc.add_heading('本次项目团队与到岗安排', level=2)
     doc.add_paragraph('本包人员安排如下；人员资格及工作经历以个人简历和相关证明为准。')
     table = doc.add_table(rows=1, cols=4)
@@ -66,14 +81,6 @@ def append_team_document(path, profile):
             cell.width = Twips(width)
             for paragraph in cell.paragraphs:
                 paragraph.paragraph_format.keep_with_next = False
-    if team['arrival_commitment'] and all(x['available'] for x in team['members']) and team['members']:
-        doc.add_heading('本次人员到岗承诺', level=3)
-        doc.add_paragraph(f'{profile.name}承诺按本次确认的岗位安排组织上述人员到岗，'
-                          '具体到岗时间、采购人审核和人员变更按采购文件及合同约定执行。')
-        doc.add_paragraph('投标人（盖章）：\n授权代表（签字）：\n日期：')
-    else:
-        doc.add_paragraph(todo('拟投入本包人员名单及到岗承诺'))
-    doc.save(path)
 
 
 def append_authorization_document(path, ctx):

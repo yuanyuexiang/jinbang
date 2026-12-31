@@ -66,8 +66,9 @@ function MainTab({ company, profile }: { company: string; profile: CompanyProfil
         {text('company_type', '单位性质')}
         {text('founded', '成立时间')}
         {num('registered_capital_wan', '注册资本（万元）')}
-        {text('authorized_rep', '常用被授权人')}
-        {text('authorized_rep_title', '被授权人职务')}
+        {(profile.authorized_rep || profile.authorized_rep_title) && <Typography.Paragraph type="secondary" style={{ gridColumn: '1 / -1' }}>
+          历史被授权人：{[profile.authorized_rep, profile.authorized_rep_title].filter(Boolean).join(' · ')}。仅供查阅，本次授权请在“准备投标文件”中从人员库选择。
+        </Typography.Paragraph>}
         {text('address', '单位地址及邮编', 2)}
         {text('bank', '开户银行及账号', 2)}
         {text('contact', '联系人')}
@@ -217,7 +218,7 @@ export default function KbCompanyPage() {
             { key: 'registration', label: '登记与股权', children: <CompanyFactsTab company={name} profile={profile} kind="registration" /> },
             { key: 'expiry', label: <Badge count={alert} size="small" offset={[10, 0]}>证照到期提醒</Badge>, children: <ExpiryTab company={name} /> },
             ...KIND_SPECS.map((spec) => ({
-              key: spec.kind, label: `${spec.title}（${profile[spec.kind]?.length ?? 0}）`,
+              key: spec.kind, label: `${spec.kind === 'personnel' ? '人员库' : spec.title}（${profile[spec.kind]?.length ?? 0}）`,
               children: <KbItemsTab company={name} spec={spec} />,
             })),
             { key: 'attachments', label: '附件库', children: <AttachmentsTab company={name} /> },

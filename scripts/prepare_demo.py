@@ -55,9 +55,15 @@ def prepare(output: Path) -> None:
                       *[Certificate(name=name+"（演示）", cert_type="信用查询材料", validity_kind="point_in_time",
                                     valid_from="2026-10-22", source=DEMO_NOTICE)
                         for name in ("信用中国查询", "企业信用信息公示报告", "中国裁判文书网查询")]],
-        personnel=[Person(name="演示工程师", title="工程师", major="计算机", education="本科", available=True,
-                          social_insurance_unit=company, social_insurance_months=["2026-08", "2026-09", "2026-10"],
-                          credentials=["身份证（演示）", "学历证（演示）", "职称证（演示）", "社保（演示）", "劳动合同（演示）"], source=DEMO_NOTICE)],
+        # 只建候选档案，演示时仍需在工作台明确签署人和本包岗位。
+        personnel=[Person(name="演示经办人", position="项目经办人（模拟）", source=DEMO_NOTICE),
+                   *[Person(name=name, position=position, title=title, major="计算机", education="本科",
+                            qualification_name="模拟资格", qualification_number=number, available=True,
+                            social_insurance_unit=company, social_insurance_months=["2026-08", "2026-09", "2026-10"],
+                            credentials=["身份证（演示）", "学历证（演示）", "职称证（演示）", "社保（演示）", "劳动合同（演示）"],
+                            source=DEMO_NOTICE) for name, position, title, number in (
+                                ("演示主管", "运维主管", "高级工程师", "DEMO-A"),
+                                ("演示工程师", "运维专员", "工程师", "DEMO-B"))]],
         performances=[Performance(project="演示运维服务历史项目（模拟）", buyer="演示最终用户（模拟）",
                                   buyer_is_end_user=True, amount_wan=10, signed_date="2025-01-01",
                                   commissioned_date="2025-12-01", evidence=["合同", "发票", "验收报告"], source=DEMO_NOTICE)],

@@ -106,7 +106,7 @@ def _profile():
         certificates=[Certificate(name="质量管理体系认证证书", cert_type="体系认证", number="Q-001", issuer="认证中心",
                                   valid_until="2027-01-01"),
                       Certificate(name="营业执照", cert_type="证照")],
-        personnel=[Person(name="王五", title="高级工程师", major="通信", credentials=["身份证", "职称证书"])],
+        personnel=[Person(name="王五", position="主任", title="高级工程师", major="通信", credentials=["身份证", "职称证书"])],
         performances=[Performance(project="项目A", buyer="国网某公司", amount_wan=120, signed_date="2025-01-01",
                                   commissioned_date="2025-06-01", evidence=["合同", "发票"], product_model="NM-2000")],
         financials=[FinancialYear(year="2024", revenue_wan=5000, net_profit_wan=300, asset_wan=8000, liability_ratio="40%"),
@@ -188,7 +188,7 @@ def test_generate_from_master(tmp_path):
     assert "1 | NM-2000 | 项目A | 120万元 | 2025-06-01" in text and "项目A 的合同扫描件" in text
     assert "T-1 | 项目A" not in text
     # 未确认岗位的人不能沿用格式表预设的"技术总负责人"；无人安排的预设岗位明确标出
-    assert "1 | 【待补充：王五 本项目岗位】 | 王五（高级工程师） |" in text
+    assert "1 | 【待补充：王五 本项目岗位】 | 王五（主任 / 通信） |" in text
     assert "【待补充：格式表预设岗位尚未安排人员：技术总负责人、生产进度负责人】" in text
     assert "质量管理体系认证证书 | 认证中心 | Q-001 |  | 2027-01-01" in text
     assert "售后服务保障及承诺（话术库暂无审核通过的段落）" in text
@@ -460,7 +460,8 @@ def test_service_personal_resumes_cloned_and_filled_without_inventing_history():
     profile = CompanyProfile(name='测试企业', personnel=[
         Person(id='a', name='甲', title='工程师', education='本科'),
         Person(id='b', name='乙', title='工程师', education='专科'),
-    ], bid_context={'team': {'members': [{'person_id': 'a', 'role': '项目负责人'}]}})
+    ], bid_context={'team': {'members': [{'person_id': 'a', 'role': '项目负责人'},
+                                       {'person_id': 'b', 'role': '技术服务人员'}]}})
     trm, pkg = _trm_pkg()
     _fill_personnel(doc, GenContext(trm=trm, pkg=pkg, profile=profile, product=None))
     assert len(doc.tables) == 3
@@ -468,7 +469,7 @@ def test_service_personal_resumes_cloned_and_filled_without_inventing_history():
     assert a.rows[1].cells[1].text == '甲'
     assert b.rows[1].cells[1].text == '乙'
     assert a.rows[0].cells[1].text == '项目负责人'
-    assert '待补充' in b.rows[0].cells[1].text
+    assert b.rows[0].cells[1].text == '其他主要人员'
     assert a.rows[2].cells[1].text == '本科'
     assert '待补充' in a.rows[2].cells[3].text
     assert '待补充' in a.rows[2].cells[5].text
@@ -499,15 +500,21 @@ def test_prescribed_roles_follow_confirmed_team_only(tmp_path):
     trm, pkg = _trm_pkg()
     profile = _profile()
     profile.personnel = [Person(id="p1", name="王五", title="高级工程师"),
-                         Person(id="p2", name="赵六", title="工程师"),
+                         Person(id="p2", name="赵六", position="主管", major="电力", title="工程师"),
                          Person(id="p3", name="钱七", title="工程师"),
                          Person(id="p4", name="孙八", title="助理工程师")]
     profile.bid_context = {"team": {"members": [{"person_id": "p2", "role": "技术总负责人", "available": True}],
                                     "arrival_commitment": False}}
     res = generate(trm, pkg, profile, str(tmp_path / "out"), master_docx=master)
     rows, d = _personnel_rows(res.technical_path)
+    assert len(rows) == 1 and rows[0].startswith("1 | 技术总负责人 | 赵六（主管 / 电力）")
+    assert not any(name in d.element.body.xml for name in ("王五", "钱七", "孙八"))
+    # 离线已选名单仍可能只有部分历史岗位；保留对缺项和扩行的回归。
+    profile.bid_context = {"reference_assignments": {"p2": {"role": "技术总负责人"}}}
+    res = generate(trm, pkg, profile, str(tmp_path / "reference"), master_docx=master)
+    rows, d = _personnel_rows(res.technical_path)
     # 已确认的技术总负责人排在预设行；其余人只写待补充，克隆行不复制第 1 行的预设岗位
-    assert rows[0].startswith("1 | 技术总负责人 | 赵六（工程师）")
+    assert rows[0].startswith("1 | 技术总负责人 | 赵六（主管 / 电力）")
     assert rows[1].startswith("2 | 【待补充：王五 本项目岗位】 | 王五")
     assert rows[3].startswith("4 | 【待补充：孙八 本项目岗位】 | 孙八")
     assert sum("技术总负责人" in row for row in rows) == 1
