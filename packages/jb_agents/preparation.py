@@ -50,12 +50,17 @@ def collect_evidence(s, cp, kind, item_id=''):
                     method += '，页首经 Standard 复核'
             evidence.append({'id': f"attachment-{attachment.id}-p{page['page']}",
                              'title': f"{attachment.filename} 第{page['page']}页（{method}）",
-                             'text': page['text'], 'attachment_id': attachment.id,
+                             'text': page['text'], 'attachment_id': attachment.id, 'page': page['page'],
                              'person_ids': [person.id for person in records
                                             if kind == 'team' and attachment.id in person.attachments]})
     if len(files) > 8:
         unreadable.extend(a.filename + '：本次检索上限之外，尚未读取' for a in files[8:])
     return evidence, unreadable
+
+
+def _attachment_ref(source: dict) -> dict:
+    # 预览定位只使用原件读取时记录的页码，不从文件名或模型输出推断。
+    return {key: source[key] for key in ('attachment_id', 'page') if key in source}
 
 
 def validate_candidates(result, evidence, kind):
@@ -102,7 +107,7 @@ def validate_candidates(result, evidence, kind):
             if candidate['field'] in ('主管部门', '批准部门', '批准文号') and compact(value) not in compact(quote):
                 continue
         candidates.append({'field': candidate['field'], 'value': value, 'quote': quote,
-                           'source': source['title'], 'attachment_id': source['attachment_id'],
+                           'source': source['title'], **_attachment_ref(source),
                            'note': str(candidate.get('note', ''))[:500]})
     return candidates
 
@@ -147,7 +152,7 @@ def suggest(s, cp, kind, item_id, llm, roles=None):
     recommendations = validate_recommendations(result, selected, cp, roles or []) if kind == 'team' else []
     return {'recommendations': recommendations,
             'candidates': validate_candidates(result, selected, kind) if kind != 'team' else [], 'unreadable': unreadable,
-            'checked': [{'title': x['title'], 'attachment_id': x['attachment_id']} for x in selected],
+            'checked': [{'title': x['title'], **_attachment_ref(x)} for x in selected],
             'message': '仅为待核实建议；请对照原文确认后保存。未覆盖文件或扫描件请人工查看。'
             if result else '模型未返回可用结果，请重试或查看原件；现有数据未改变。'}
 
@@ -172,6 +177,6 @@ def validate_recommendations(result, evidence, cp, roles):
         missing = item.get('missing', [])
         accepted.append({'person_id': person, 'name': people[person].name, 'role': role,
                          'reason': str(item.get('reason', ''))[:1000], 'quote': quote,
-                         'source': source['title'], 'attachment_id': source['attachment_id'],
+                         'source': source['title'], **_attachment_ref(source),
                          'missing': [str(x)[:300] for x in missing] if isinstance(missing, list) else []})
     return accepted

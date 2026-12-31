@@ -7,6 +7,7 @@ import { Checkbox, Badge, Breadcrumb, Button, Card, Form, Input, InputNumber, Po
 import { InboxOutlined } from '@ant-design/icons'
 import { api, fmtUtc, Attachment, CompanyProfile, ExpiryItem } from '../../api'
 import { KIND_SPECS } from './fields'
+import AttachmentLink from '../../components/AttachmentLink'
 import CompanyFactsFields, { STAT_FIELDS } from '../../components/CompanyFactsFields'
 import KbItemsTab from './KbItemsTab'
 import CompanyEnrichment, { EvidenceLink } from './CompanyEnrichment'
@@ -150,7 +151,7 @@ function ExpiryTab({ company }: { company: string }) {
   )
 }
 
-/** 附件库：上传 / 下载 / 删除；条目表单里可挂接。 */
+/** 附件库：上传 / 预览 / 下载 / 删除；条目表单里可挂接。 */
 function AttachmentsTab({ company }: { company: string }) {
   const qc = useQueryClient()
   const [params, setParams] = useSearchParams()
@@ -170,15 +171,16 @@ function AttachmentsTab({ company }: { company: string }) {
       </Space>
       <Upload.Dragger beforeUpload={upload} showUploadList={false} multiple>
         <p className="ant-upload-drag-icon"><InboxOutlined /></p>
-        <p>拖入扫描件（PDF/图片），同一文件按内容去重</p>
+        <p>拖入附件，同一文件按内容去重。点击文件名可预览 PDF、图片和 Word（.docx）内容。</p>
       </Upload.Dragger>
-      <Table<Attachment> size="small" rowKey="id" loading={isLoading} dataSource={data} pagination={data.length > 20 ? { pageSize: 20 } : false}
+      <Table<Attachment> size="small" rowKey="id" loading={isLoading} dataSource={data} scroll={{ x: 780 }} pagination={data.length > 20 ? { pageSize: 20 } : false}
         columns={[
-          { title: '文件', dataIndex: 'filename', render: (v: string, r) => <a href={api.attachmentUrl(r.id)} target="_blank" rel="noreferrer">{v}</a> },
+          { title: '文件', dataIndex: 'filename', render: (v: string, r) => <AttachmentLink id={r.id} filename={v} /> },
           { title: '归类', dataIndex: 'kind', width: 110, render: (k: string) => kinds.find(([v]) => v === k)?.[1] ?? k },
           { title: '大小', dataIndex: 'size', width: 100, render: (n: number) => n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB` },
           { title: '上传时间', dataIndex: 'uploaded_at', width: 170, render: fmtUtc },
-          { title: '操作', width: 145, render: (_, r) => <Space size={2}>
+          { title: '操作', width: 190, render: (_, r) => <Space size={2}>
+            <Button size="small" type="link" href={api.attachmentUrl(r.id)} download>下载</Button>
             <Button size="small" type="link" onClick={() => {
               const next = new URLSearchParams(params)
               next.set('tab', 'main'); next.set('enrich', 'attachment'); next.set('attachment', r.id); setParams(next)

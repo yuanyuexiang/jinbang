@@ -4,6 +4,7 @@ import { InboxOutlined } from '@ant-design/icons'
 import { Alert, Button, Checkbox, List, Modal, Select, Space, Tag, Typography, Upload, message } from 'antd'
 import { api, fmtUtc, type EnrichmentCandidate, type EnrichmentPreview, type EnrichmentResult, type EvidenceOrigin } from '../../api'
 import { errorMessage } from '../../uiLabels'
+import AttachmentLink from '../../components/AttachmentLink'
 
 const MATERIALS = [
   { value: 'registry', label: '营业执照或登记报告', upload: 'certificate' },
@@ -24,10 +25,10 @@ const NUMBERS: Record<string, string> = {
 }
 
 export function EvidenceLink({ origin }: { origin: EvidenceOrigin }) {
-  const href = origin.attachment_id ? api.attachmentUrl(origin.attachment_id) : /^https?:\/\//i.test(origin.url) ? origin.url : ''
   const label = origin.title + (origin.page ? ` · 第${origin.page}页` : '')
   return <Space wrap size={6}>
-    {href ? <a href={href} target="_blank" rel="noreferrer">{label}</a> : <Typography.Text>{label}</Typography.Text>}
+    {origin.attachment_id ? <AttachmentLink id={origin.attachment_id} filename={origin.title} page={origin.page} label={label} />
+      : /^https?:\/\//i.test(origin.url) ? <a href={origin.url} target="_blank" rel="noreferrer">{label}</a> : <Typography.Text>{label}</Typography.Text>}
     <Typography.Text type="secondary">{fmtUtc(origin.fetched_at)}</Typography.Text>
   </Space>
 }
@@ -127,6 +128,7 @@ export default function CompanyEnrichment({ company = '', initialKind = '', init
         <Select aria-label="选择已有原件" placeholder="选择附件库原件" value={attachmentId || undefined} style={{ minWidth: 210, maxWidth: 310 }}
           showSearch optionFilterProp="label" options={files.map(file => ({ value: file.id, label: file.filename }))}
           disabled={!!busy} onChange={value => { setAttachmentId(value); clear() }} />
+        {attachmentId && <AttachmentLink id={attachmentId} filename={files.find(file => file.id === attachmentId)?.filename ?? '原件'} label="预览原件" />}
         <Button type="primary" loading={busy === 'lookup'} disabled={!!busy || !attachmentId} onClick={() => void lookup()}>提取字段</Button>
       </Space>}
       <Upload.Dragger accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.webp,.docx" showUploadList={false} beforeUpload={upload} disabled={!!busy}>

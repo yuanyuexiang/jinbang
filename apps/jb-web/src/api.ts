@@ -8,7 +8,11 @@ export const setToken = (t: string) => { try { t ? localStorage.setItem(TOKEN_KE
 /** 下载链接（<a href>）带不了 header，用 ?token= 传令牌。 */
 export const withToken = (url: string) => `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(getToken())}`
 
-async function req<T>(url: string, init?: RequestInit): Promise<T> {
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
+}
+
+async function request(url: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers)
   const token = getToken()
   if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
@@ -20,9 +24,13 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let detail = res.statusText
     try { detail = (await res.json()).detail ?? detail } catch { /* ignore */ }
-    throw new Error(requestErrorText(detail))
+    throw new ApiError(res.status, requestErrorText(detail))
   }
-  return res.json() as Promise<T>
+  return res
+}
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  return (await request(url, init)).json() as Promise<T>
 }
 
 /** 后端时间戳为 naive UTC ISO（无时区后缀）→ 本地 "YYYY-MM-DD HH:mm"。投标截止等业务时间是墙钟字符串，不经此转换。 */
@@ -200,11 +208,12 @@ export interface PreparationState {
   roles: { role: string; count: number; requirement: string; source: string }[]
   team_requirements: { id: string; text: string }[]
 }
+export interface AttachmentSource { attachment_id: string; page?: number | null }
 export interface FactSuggestions {
-  recommendations?: { person_id: string; name: string; role: string; reason: string; quote: string; source: string; attachment_id: string; missing: string[] }[]
+  recommendations?: (AttachmentSource & { person_id: string; name: string; role: string; reason: string; quote: string; source: string; missing: string[] })[]
   revision: string; kind: string; item_id: string; profile: string; pkg_index: number; message: string
-  candidates: { field: string; value: unknown; quote: string; source: string; attachment_id: string; note: string }[]
-  unreadable: string[]; checked: { title: string; attachment_id: string }[]
+  candidates: (AttachmentSource & { field: string; value: unknown; quote: string; source: string; note: string })[]
+  unreadable: string[]; checked: (AttachmentSource & { title: string })[]
 }
 
 export interface Finding { rule_id: string; level: string; title: string; message: string; location: string; source: string }
@@ -235,6 +244,10 @@ export interface WorkflowState {
 
 export interface DocumentBlock { id: string; kind: 'paragraph' | 'table'; text: string; heading: string; rows: string[][]; images: number }
 export interface DocumentPreview { filename: string; generation_id?: string; blocks: DocumentBlock[] }
+export type AttachmentPreview =
+  | { kind: 'document'; document: DocumentPreview }
+  | { kind: 'image'; blob: Blob; pages: number }
+  | { kind: 'pdf'; blob: Blob }
 export interface RequirementEvidence { id: string; kind: string; title: string; attachments: { id: string; filename: string }[] }
 export interface RequirementResponse { filename: string; generation_id: string; block_id: string }
 export interface RequirementRow {
@@ -439,7 +452,16 @@ export const api = {
     return req<Attachment>(`/api/profiles/${encodeURIComponent(name)}/attachments?kind=${kind}`, { method: 'POST', body: form })
   },
   deleteAttachment: (name: string, id: string) => req<{ ok: boolean }>(`/api/profiles/${encodeURIComponent(name)}/attachments/${id}`, { method: 'DELETE' }),
-  attachmentUrl: (id: string) => withToken(`/api/attachments/${id}`),
+  attachmentUrl: (id: string) => withToken(`/api/attachments/${encodeURIComponent(id)}`),
+  previewAttachment: async (id: string, page: number, signal: AbortSignal): Promise<AttachmentPreview> => {
+    const res = await request(`/api/attachments/${encodeURIComponent(id)}/preview?page=${page}`, { signal })
+    switch (res.headers.get('Content-Type')?.split(';')[0]) {
+      case 'application/json': return { kind: 'document', document: await res.json() }
+      case 'image/png': return { kind: 'image', blob: await res.blob(), pages: Number(res.headers.get('X-Page-Count')) || 1 }
+      case 'application/pdf': return { kind: 'pdf', blob: await res.blob() }
+      default: throw new Error('无法读取附件预览，请下载原件查看。')
+    }
+  },
   qualify: (id: string, profile: string, llm: boolean) =>
     req<{ report: FeasibilityReport; markdown: string }>(
       `/api/projects/${id}/qualify?profile=${encodeURIComponent(profile)}&llm=${llm}`, { method: 'POST' }),

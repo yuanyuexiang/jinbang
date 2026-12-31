@@ -7,14 +7,16 @@ financials/products/test_reports/boilerplates）；attachments 与 expiry 为显
 from __future__ import annotations
 
 import datetime as dt
+from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from jb_docgen import attachment_preview
 from jb_kb import attachments as att
 from jb_kb import repo
 from jb_kb.expiry import expiry_report
-from jb_kb.models import CompanyProfile
+from jb_kb.models import Attachment, CompanyProfile
 from jb_store import Profile, session
 
 router = APIRouter(prefix="/api", tags=["knowledge-base"])
@@ -124,14 +126,38 @@ def delete_attachment(name: str, attachment_id: str):
     return {"ok": True}
 
 
-@router.get("/attachments/{attachment_id}")
-def download_attachment(attachment_id: str):
+def _require_attachment(attachment_id: str) -> Attachment:
     with session() as s:
         a = att.get_attachment(s, attachment_id)
-    if a is None:
-        raise HTTPException(404, "附件不存在")
+    if a is None or not Path(att.absolute_path(a)).is_file():
+        raise HTTPException(404, "附件不存在或已删除")
+    return a
+
+
+@router.get("/attachments/{attachment_id}")
+def download_attachment(attachment_id: str):
+    a = _require_attachment(attachment_id)
     return FileResponse(att.absolute_path(a), filename=a.filename,
                         media_type=a.content_type or "application/octet-stream")
+
+
+@router.get("/attachments/{attachment_id}/preview")
+def preview_attachment(attachment_id: str, page: int = Query(1, ge=1)):
+    a = _require_attachment(attachment_id)
+    try:
+        preview = attachment_preview.render(Path(att.absolute_path(a)), page)
+    except attachment_preview.UnsupportedPreview as exc:
+        raise HTTPException(415, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if isinstance(preview, Path):
+        return FileResponse(preview, filename=a.filename, media_type="application/pdf",
+                            content_disposition_type="inline", headers=headers)
+    if isinstance(preview, attachment_preview.PageImage):
+        headers["X-Page-Count"] = str(preview.pages)
+        return Response(preview.png, media_type="image/png", headers=headers)
+    return JSONResponse({"filename": a.filename, **preview}, headers=headers)
 
 
 # ---------- 条目 CRUD ----------

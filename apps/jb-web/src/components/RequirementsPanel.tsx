@@ -6,6 +6,7 @@ import { api, fmtUtc, RequirementRow } from '../api'
 import { errorMessage } from '../uiLabels'
 import { useProjectWorkspace } from './ProjectWorkspace'
 import SourceDocument, { DocumentReader } from './DocumentReader'
+import AttachmentLink from './AttachmentLink'
 import './RequirementsPanel.css'
 
 const STATUS = { unlinked: ['未关联', 'default'], linked: ['已关联，待核对', 'blue'], confirmed: ['已人工核对', 'green'], stale: ['关联需复核', 'orange'] }
@@ -114,7 +115,7 @@ export default function RequirementsPanel({ onDirtyChange }: { onDirtyChange: (d
           <Select mode="multiple" aria-label="关联证明材料" placeholder="选择证明材料" value={evidenceIds} onChange={values => { if (saving) return; onDirtyChange(true); setEvidenceIds(values); setConfirmed(false) }} optionFilterProp="label"
             options={data.evidence.map(e => ({ value: e.id, label: `${KIND[e.kind]} · ${e.title}` }))} />
           {evidenceIds.map(key => { const item = data.evidence.find(e => e.id === key); return <Card size="small" key={key} style={{ marginTop: 12 }} title={item?.title || '已取消选用或已删除的材料'}>
-            {item?.attachments.length ? item.attachments.map(a => <div key={a.id}><a href={api.attachmentUrl(a.id)} target="_blank" rel="noreferrer">{a.filename}</a></div>) : <Typography.Text type="secondary">未关联可查看的附件，请核对记录依据。</Typography.Text>}
+            {item?.attachments.length ? item.attachments.map(a => <div key={a.id}><AttachmentLink id={a.id} filename={a.filename} /></div>) : <Typography.Text type="secondary">未关联可查看的附件，请核对记录依据。</Typography.Text>}
           </Card> })}
           <Space wrap style={{ marginBlock: 12 }}><Button onClick={() => nav(`${href('workbench', pkgIndex, 'prepare')}&task=${row.evidence_kinds.includes('personnel') ? 'team' : row.evidence_kinds.includes('performances') ? 'performance' : 'registration'}`)}>处理本包准备事项</Button>
             <Button onClick={() => nav(`/kb/${encodeURIComponent(profile)}?tab=${row.evidence_kinds[0] || 'attachments'}&returnTo=${encodeURIComponent(`${href('workbench', pkgIndex, 'prepare')}&requirement=${row.id}`)}`)}>查看企业资料</Button></Space>

@@ -1,0 +1,34 @@
+.attachment-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--jb-link);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.attachment-link .anticon { margin-right: 6px; }
+.attachment-link:hover { text-decoration: underline; }
+.attachment-link:focus-visible { outline: 2px solid #2165e8; outline-offset: 3px; }
+.attachment-preview-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.jb-dialog.attachment-preview .ant-modal-body { padding: 0; max-height: calc(100dvh - 172px); }
+.attachment-preview .ant-modal-body > .ant-alert, .attachment-preview .document-reader { margin: 20px; }
+.attachment-preview-sheet, .attachment-preview-loading, .attachment-preview object {
+  display: block;
+  width: 100%;
+  height: min(76dvh, calc(100dvh - 172px));
+  background: #e9eef5;
+}
+.attachment-preview-sheet { display: flex; overflow: auto; overscroll-behavior: contain; }
+.attachment-preview-sheet img { flex: none; margin: auto; max-width: none; background: white; }
+.attachment-preview-loading { display: grid; place-content: center; justify-items: center; gap: 12px; color: var(--jb-muted); }
+.attachment-preview-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.attachment-preview-buttons:only-child { margin-left: auto; }
+.attachment-preview .attachment-zoom .ant-btn { min-width: 36px; padding: 0 8px; }
+@media (max-width: 660px) {
+  .jb-dialog.attachment-preview .ant-modal-footer { padding: 8px 12px; }
+  .attachment-preview-actions { justify-content: center; }
+  .attachment-preview-buttons { width: 100%; justify-content: center; }
+  .jb-dialog.attachment-preview .ant-modal-body, .attachment-preview-sheet, .attachment-preview-loading, .attachment-preview object { max-height: calc(100dvh - 208px); }
+}
